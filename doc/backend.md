@@ -1,0 +1,109 @@
+# Backend
+
+This document adapts the backend engineering guidance used in the Tenders
+codebase to Supplier Sync. It is the project-local reference; it does not imply
+that Tenders-only capabilities (file processing, OCR, MCP, etc.) exist here.
+See [design-principles.md](design-principles.md) for the detailed DDD/SOLID
+rules and review checklist.
+
+## Runtime and target modules
+
+The backend is a Rust 2024 crate. Axum exposes the HTTP API, Tokio runs async
+work, SQLx persists to PostgreSQL, and Reqwest implements the built-in supplier
+connectors. The current source is one crate; the target is a Cargo workspace
+whose package boundaries enforce the inward dependency rule.
+
+```text
+backend/
+├── Cargo.toml                 workspace root
+├── crates/
+│   ├── domain/                business model and invariants
+│   ├── application/           command/query handlers and ports
+│   ├── infrastructure/        Axum, SQLx, provider and security adapters
+│   └── server/                binary and composition root
+└── migrations/
+```
+
+The intended dependency direction is inward: infrastructure implements
+application/domain ports; application coordinates use cases; domain models and
+rules do not depend on Axum, SQLx, Reqwest, or provider wire schemas. `server`
+is the composition root and wires concrete adapters to ports. New source
+connectors map upstream data into canonical domain types in the provider
+adapter before catalog persistence.
+
+## Application, commands, queries, and repositories
+
+- A command/query handler is an **application use case**, not an Axum handler.
+  HTTP handlers only authenticate/extract input, map transport DTOs, call the
+  application handler, and map its result to status/headers/response DTOs.
+- Commands represent intent and coordinate domain behavior through repository
+  ports. Queries expose read operations and may return purpose-built projections.
+- Define repository/query ports inward (application/domain); implement them with
+  SQLx in infrastructure. Do not expose `PgPool`, SQLx rows/transactions, Axum
+  extractors, or HTTP response types to application/domain.
+- Use SQLx with explicit SQL and migrations. Do not introduce an ORM. Keep SQL
+  and row-to-model mapping inside the relevant persistence adapter.
+- Make repository boundaries cohesive around an aggregate or bounded feature;
+  avoid a generic CRUD repository and avoid one repository implementation that
+  owns every bounded context.
+- Keep transaction/concurrency guarantees explicit in the use case and its port;
+  infrastructure owns the SQLx transaction mechanics.
+- Use CQRS lightly: separate command and query handlers where it improves
+  clarity, without requiring event sourcing, duplicate databases, or duplicated
+  models for every operation.
+- Keep business invariants and canonical catalog concepts in `domain/`.
+- Keep SQL, provider protocols, password hashing, token generation, HTTP DTOs,
+  and status/cookie decisions in infrastructure.
+- Use typed application/repository errors and typed outputs. Do not use database
+  error strings or transport JSON as application contracts.
+- Add forward-only schema changes under `backend/migrations/`.
+- Test domain invariants without I/O, application behavior with fakes, and
+  adapters/HTTP behavior with integration tests.
+
+The current implementation does not yet have these Cargo package boundaries;
+the architecture audit tracks the migration. See [architecture.md](architecture.md)
+for current gaps and incremental priorities.
+
+## HTTP surface
+
+The canonical routes are declared in `backend/src/infrastructure/http.rs`:
+
+- `/api/v1/auth/*` — browser login/session, password/avatar, API clients, and
+  OAuth-style client token issuance.
+- `/api/v1/admin/*` — users, roles, permissions, assignments, and activity.
+- `/api/v1/sources*`, `/api/v1/sync-runs`, `/api/v1/products` — supplier source
+  configuration, synchronization history, and paginated catalog reads.
+- `/api/v1/sources/{provider}/sync` — trigger a built-in supplier synchronization.
+- `/api/v1/health` — API health endpoint.
+
+Authentication and permissions must be enforced by the API. Frontend navigation
+guards are usability features, not security controls.
+
+## Storage and background work
+
+PostgreSQL is required by the current server binary. SQLx migrations run during
+startup; the initial administrator is ensured from environment configuration.
+The server composition root wires the services and starts the catalog's
+scheduled synchronization loop. Database backups are handled by the separate
+Compose backup service and should be tested with restore procedures.
+
+Product prices are represented as integer minor units. A provider with no stock
+field must preserve unknown stock as `null`, not invent a zero value. The
+DummyJSON/FakeStore currency assumption is demo-only USD.
+
+Optional source tokens are encrypted with AES-256-GCM before being persisted.
+Set `SUPPLIER_SYNC_CREDENTIALS_KEY` to a dedicated 32-byte key encoded as
+64 hexadecimal characters to save a token; generate one with
+`openssl rand -hex 32`. Back it up separately. In-place key rotation is not
+implemented; changing the key makes existing ciphertext unusable. The current
+public demo providers do not consume credentials.
+
+## Commands
+
+From `backend/`:
+
+```bash
+cargo fmt --check
+cargo test
+cargo clippy --all-targets --all-features -- -D warnings
+```

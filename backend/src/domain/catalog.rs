@@ -1,0 +1,205 @@
+use chrono::{DateTime, Utc};
+use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+#[derive(Clone, Debug, Serialize)]
+pub struct SupplierSource {
+    pub id: Uuid,
+    pub name: String,
+    pub provider: String,
+    pub enabled: bool,
+    pub sync_interval_minutes: Option<i32>,
+    pub credential_username: Option<String>,
+    pub has_token: bool,
+    pub last_synced_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Product {
+    pub id: Uuid,
+    pub source_id: Uuid,
+    pub external_id: String,
+    pub sku: Option<String>,
+    pub title: String,
+    pub description: String,
+    pub brand: Option<String>,
+    pub category: String,
+    pub price_minor: i64,
+    pub currency: String,
+    pub stock: Option<i32>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct SyncRun {
+    pub id: Uuid,
+    pub source_id: Uuid,
+    pub status: String,
+    pub started_at: DateTime<Utc>,
+    pub finished_at: Option<DateTime<Utc>>,
+    pub fetched_count: i32,
+    pub error_code: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ProductPage {
+    pub items: Vec<Product>,
+    pub total: i64,
+    pub limit: u32,
+    pub offset: u32,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DummyJsonProductPage {
+    pub products: Vec<DummyJsonProduct>,
+    pub total: u32,
+    pub skip: u32,
+    pub limit: u32,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DummyJsonProduct {
+    pub id: u64,
+    pub title: String,
+    pub description: String,
+    pub category: String,
+    pub price: Decimal,
+    pub stock: i32,
+    pub brand: Option<String>,
+    pub sku: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FakeStoreProduct {
+    pub id: u64,
+    pub title: String,
+    pub description: String,
+    pub category: String,
+    pub price: Decimal,
+}
+
+#[derive(Clone, Debug)]
+pub struct NormalizedProduct {
+    pub external_id: String,
+    pub sku: Option<String>,
+    pub title: String,
+    pub description: String,
+    pub brand: Option<String>,
+    pub category: String,
+    pub price_minor: i64,
+    pub currency: String,
+    pub stock: Option<i32>,
+}
+
+impl TryFrom<DummyJsonProduct> for NormalizedProduct {
+    type Error = &'static str;
+
+    fn try_from(product: DummyJsonProduct) -> Result<Self, Self::Error> {
+        if product.title.trim().is_empty()
+            || product.category.trim().is_empty()
+            || product.stock < 0
+        {
+            return Err("invalid_product");
+        }
+        let minor = product
+            .price
+            .checked_mul(Decimal::from(100))
+            .and_then(|value| value.to_i64())
+            .filter(|value| *value >= 0)
+            .ok_or("invalid_price")?;
+        Ok(Self {
+            external_id: product.id.to_string(),
+            sku: product.sku.filter(|sku| !sku.trim().is_empty()),
+            title: product.title.trim().to_owned(),
+            description: product.description,
+            brand: product.brand.filter(|brand| !brand.trim().is_empty()),
+            category: product.category.trim().to_owned(),
+            price_minor: minor,
+            currency: "USD".into(),
+            stock: Some(product.stock),
+        })
+    }
+}
+
+use rust_decimal::prelude::ToPrimitive;
+
+impl TryFrom<FakeStoreProduct> for NormalizedProduct {
+    type Error = &'static str;
+
+    fn try_from(product: FakeStoreProduct) -> Result<Self, Self::Error> {
+        if product.title.trim().is_empty() || product.category.trim().is_empty() {
+            return Err("invalid_product");
+        }
+        let minor = product
+            .price
+            .checked_mul(Decimal::from(100))
+            .and_then(|value| value.to_i64())
+            .filter(|value| *value >= 0)
+            .ok_or("invalid_price")?;
+        Ok(Self {
+            external_id: product.id.to_string(),
+            sku: None,
+            title: product.title.trim().to_owned(),
+            description: product.description,
+            brand: None,
+            category: product.category.trim().to_owned(),
+            price_minor: minor,
+            // FakeStore has no currency field; USD is a demo-only assumption.
+            currency: "USD".into(),
+            stock: None,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DummyJsonProduct, FakeStoreProduct, NormalizedProduct};
+    use rust_decimal::Decimal;
+
+    #[test]
+    fn converts_demo_prices_to_integer_minor_units() {
+        let product = DummyJsonProduct {
+            id: 7,
+            title: "Test item".into(),
+            description: String::new(),
+            category: "test".into(),
+            price: Decimal::new(1999, 2),
+            stock: 12,
+            brand: None,
+            sku: Some("T-7".into()),
+        };
+        let normalized = NormalizedProduct::try_from(product).unwrap();
+        assert_eq!(normalized.price_minor, 1999);
+        assert_eq!(normalized.currency, "USD");
+    }
+
+    #[test]
+    fn rejects_negative_stock() {
+        let product = DummyJsonProduct {
+            id: 7,
+            title: "Test item".into(),
+            description: String::new(),
+            category: "test".into(),
+            price: Decimal::new(100, 2),
+            stock: -1,
+            brand: None,
+            sku: None,
+        };
+        assert!(NormalizedProduct::try_from(product).is_err());
+    }
+
+    #[test]
+    fn preserves_unknown_stock_when_source_does_not_provide_it() {
+        let product = FakeStoreProduct {
+            id: 8,
+            title: "Test item".into(),
+            description: String::new(),
+            category: "test".into(),
+            price: Decimal::new(1999, 2),
+        };
+        let normalized = NormalizedProduct::try_from(product).unwrap();
+        assert_eq!(normalized.stock, None);
+        assert_eq!(normalized.sku, None);
+    }
+}

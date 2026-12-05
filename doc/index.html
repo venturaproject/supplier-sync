@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#06111a">
+  <meta name="description" content="A self-hosted supplier catalog and stock synchronization platform with a Rust API.">
+  <title>Supplier Sync — Supplier Catalog &amp; Stock Synchronization</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #06111a; --panel: #0a1b25; --panel-2: #0d2530; --line: #123b48;
+      --text: #effaff; --muted: #a4bac4; --accent: #09c9eb;
+      --mono: "DM Mono", monospace; --sans: "Manrope", sans-serif;
+    }
+    [data-theme="light"] {
+      color-scheme: light;
+      --bg: #f3fafc; --panel: #fff; --panel-2: #e7f6fa; --line: #c6e2e9;
+      --text: #09232d; --muted: #4c6872; --accent: #008cac;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      background: radial-gradient(ellipse at 82% 0%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 32rem), var(--bg);
+      color: var(--text); font-family: var(--sans); -webkit-font-smoothing: antialiased;
+    }
+    a { color: inherit; text-decoration: none; }
+    .wrap { width: min(1160px, calc(100% - 48px)); margin: 0 auto; }
+    header { height: 74px; border-bottom: 1px solid var(--line); }
+    nav { height: 100%; display: flex; align-items: center; justify-content: space-between; gap: 20px; }
+    .brand { display: flex; align-items: center; gap: 11px; font-size: 19px; font-weight: 800; letter-spacing: -1px; }
+    .brand-mark { display: grid; place-items: center; width: 35px; height: 35px; border: 1px solid var(--accent); border-radius: 10px; background: linear-gradient(140deg, var(--accent), #0878a8); color: #04131b; }
+    .links { display: flex; align-items: center; gap: 18px; color: var(--muted); font-size: 12px; }
+    .links a:hover, footer a:hover { color: var(--accent); }
+    .github, .theme-toggle { border: 1px solid var(--line); border-radius: 5px; padding: 9px 12px; }
+    .theme-toggle { background: var(--panel); color: var(--text); font: 11px var(--mono); cursor: pointer; }
+    .github:hover, .theme-toggle:hover { border-color: var(--accent); }
+    .hero { padding: 58px 0 42px; }
+    .hero-image { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 25px 90px #00c9eb20; }
+    .hero-copy { max-width: 760px; padding: 30px 0 0; }
+    .eyebrow, .kicker { display: flex; align-items: center; gap: 10px; color: var(--accent); font: 10px var(--mono); letter-spacing: 1.8px; text-transform: uppercase; }
+    .eyebrow::before { width: 22px; height: 1px; background: var(--accent); content: ""; }
+    h1 { margin: 16px 0; font-size: clamp(36px, 6vw, 64px); line-height: 1.04; letter-spacing: -.065em; }
+    h1 span { color: var(--accent); }
+    .lead { max-width: 700px; margin: 0; color: var(--muted); font-size: 15px; line-height: 1.8; }
+    .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 22px; }
+    .button { display: inline-flex; align-items: center; justify-content: center; padding: 11px 15px; border: 1px solid var(--line); border-radius: 5px; font-size: 12px; font-weight: 700; }
+    .button:hover { border-color: var(--accent); }
+    .primary { border-color: var(--accent); background: var(--accent); color: #04131b; }
+    .strip { border-block: 1px solid var(--line); padding: 17px 0; }
+    .strip .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px 20px; color: var(--muted); font: 10px var(--mono); letter-spacing: .7px; }
+    .strip strong { color: var(--text); font-weight: 500; }
+    section.content { padding: 64px 0; }
+    .section-head { display: flex; align-items: end; justify-content: space-between; gap: 24px; margin-bottom: 24px; }
+    h2 { margin: 10px 0 0; font-size: clamp(28px, 4vw, 40px); line-height: 1.12; letter-spacing: -.05em; }
+    .section-note { max-width: 390px; margin: 0; color: var(--muted); font-size: 12px; line-height: 1.8; }
+    .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+    .card, .doc-link { border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
+    .card { min-height: 150px; padding: 20px; }
+    .card .number { margin-bottom: 18px; color: var(--accent); font: 10px var(--mono); letter-spacing: 1px; }
+    .card h3 { margin: 0 0 7px; font-size: 14px; }
+    .card p, .doc-link span { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.8; }
+    .docs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+    .doc-link { display: block; padding: 17px; }
+    .doc-link:hover { border-color: var(--accent); }
+    .doc-link strong { display: block; margin-bottom: 6px; font-size: 12px; }
+    .cta { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 24px; border: 1px solid var(--line); border-radius: 7px; background: linear-gradient(120deg, var(--panel), var(--panel-2)); }
+    .cta h2 { margin: 0; font-size: 22px; }
+    .cta p { margin: 8px 0 0; color: var(--muted); font-size: 12px; line-height: 1.7; }
+    .cta .actions { flex-shrink: 0; margin: 0; }
+    footer { padding: 22px 0; border-top: 1px solid var(--line); color: var(--muted); font: 10px var(--mono); }
+    footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; }
+    @media (max-width: 760px) {
+      .wrap { width: min(100% - 32px, 1160px); }
+      .links { gap: 10px; }
+      .links > a:not(.github) { display: none; }
+      .hero { padding: 34px 0; }
+      .hero-copy { padding-top: 24px; }
+      .section-head { display: block; }
+      .section-note { margin-top: 12px; }
+      .grid, .docs { grid-template-columns: 1fr; }
+      .card { min-height: auto; }
+      .cta { align-items: flex-start; flex-direction: column; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      *, *::before, *::after { transition: none !important; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <nav class="wrap" aria-label="Main navigation">
+      <a class="brand" href="#top" aria-label="Supplier Sync home"><span class="brand-mark" aria-hidden="true">↻</span>Supplier Sync</a>
+      <div class="links">
+        <a href="#features">Features</a><a href="#architecture">Architecture</a><a href="#docs">Docs</a>
+        <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Switch to light mode">☼ Light</button>
+      </div>
+    </nav>
+  </header>
+  <main id="top">
+    <section class="hero"><div class="wrap">
+      <img class="hero-image" src="header.png" alt="Supplier Sync supplier catalog and stock synchronization overview">
+      <div class="hero-copy">
+        <div class="eyebrow">Self-hosted · supplier catalog</div>
+        <h1>Sync, normalize and serve your <span>supplier catalog.</span></h1>
+        <p class="lead">A self-hosted foundation to import supplier product and stock data, normalize it, and provide the latest catalog through a secure API. Built with Rust, PostgreSQL, React, and Docker Compose.</p>
+        <div class="actions"><a class="button primary" href="README.md" data-source="README.md">Documentation index ↗</a><a class="button" href="#docs">Technical documentation</a></div>
+      </div>
+    </div></section>
+    <div class="strip"><div class="wrap">
+      <span><strong>Connectors</strong> · DummyJSON / FakeStore</span><span><strong>Backend</strong> · Rust / Axum</span>
+      <span><strong>Catalog</strong> · PostgreSQL / SQLx</span><span><strong>Backoffice</strong> · React / TypeScript</span>
+      <span><strong>License</strong> · AGPLv3</span>
+    </div></div>
+    <section class="content" id="features"><div class="wrap">
+      <div class="section-head">
+        <div><div class="kicker">One catalog · clear boundaries</div><h2>From supplier feeds<br>to a useful product catalog.</h2></div>
+        <p class="section-note">Bring source data into one normalized catalog while preserving supplier identity, stock meaning, and a traceable synchronization history.</p>
+      </div>
+      <div class="grid">
+        <article class="card"><div class="number">01 / SOURCES</div><h3>Supplier connectors</h3><p>Start with the configured DummyJSON and FakeStore adapters. New connectors map their provider payloads into canonical catalog data.</p></article>
+        <article class="card"><div class="number">02 / CATALOG</div><h3>Normalized products</h3><p>Keep source identifiers, SKU, brand, category, price, and unknown stock semantics in a unified catalog.</p></article>
+        <article class="card"><div class="number">03 / SYNC</div><h3>Scheduled and manual runs</h3><p>Enable source schedules, synchronize on demand, and inspect outcomes and imported product counts.</p></article>
+        <article class="card"><div class="number">04 / API</div><h3>Secure catalog access</h3><p>Read the paginated catalog through a session-protected API or scoped bearer tokens for API clients.</p></article>
+        <article class="card"><div class="number">05 / OPERATE</div><h3>Operator backoffice</h3><p>Manage sources, users, roles, API clients, product listings, and synchronization history.</p></article>
+        <article class="card"><div class="number">06 / DEPLOY</div><h3>Self-hosted stack</h3><p>Run the service with Docker Compose and PostgreSQL. Database backups are scheduled with verification and retention.</p></article>
+      </div>
+    </div></section>
+    <section class="content" id="architecture" style="padding-top:0"><div class="wrap">
+      <div class="section-head">
+        <div><div class="kicker">Maintainable by design</div><h2>Explicit layers.<br>SQL you can inspect.</h2></div>
+        <p class="section-note">Supplier Sync is moving toward a Cargo workspace with inward-facing application ports, explicit SQLx persistence, and thin HTTP adapters.</p>
+      </div>
+      <div class="grid">
+        <article class="card"><div class="number">DOMAIN &amp; APPLICATION</div><h3>Business rules inward</h3><p>Canonical catalog concepts and use cases stay independent from Axum, SQLx, and supplier wire formats.</p></article>
+        <article class="card"><div class="number">INFRASTRUCTURE</div><h3>Explicit adapters</h3><p>Axum, PostgreSQL queries, and supplier HTTP clients live at the system boundaries. No ORM is used.</p></article>
+        <article class="card"><div class="number">SERVER</div><h3>Composition root</h3><p>The server selects concrete adapters and wires them to application ports.</p></article>
+      </div>
+    </div></section>
+    <section class="content" id="docs" style="padding-top:0"><div class="wrap">
+      <div class="section-head">
+        <div><div class="kicker">Project documentation</div><h2>Explore the docs.</h2></div>
+        <p class="section-note">Architecture, implementation, and design references maintained alongside the code.</p>
+      </div>
+      <div class="docs">
+        <a class="doc-link" href="architecture.md" data-source="architecture.md"><strong>System architecture</strong><span>Components, dependency boundaries, request flows, and known gaps.</span></a>
+        <a class="doc-link" href="design-principles.md" data-source="design-principles.md"><strong>Design principles</strong><span>DDD, SOLID, Clean Architecture, repositories, and CQRS-lite.</span></a>
+        <a class="doc-link" href="backend.md" data-source="backend.md"><strong>Backend</strong><span>Rust layers, SQLx, migrations, and verification commands.</span></a>
+        <a class="doc-link" href="frontend.md" data-source="frontend.md"><strong>Frontend</strong><span>React structure, API boundaries, and shadcn-style UI conventions.</span></a>
+        <a class="doc-link" href="README.md" data-source="README.md"><strong>Documentation index</strong><span>Project documentation and the complete list of technical references.</span></a>
+      </div>
+    </div></section>
+    <section class="content" style="padding-top:0"><div class="wrap">
+      <div class="cta"><div><h2>Run it locally.</h2><p>Start the self-hosted development stack with Docker Compose and explore the backoffice and API.</p></div>
+        <div class="actions"><a class="button primary" href="README.md" data-source="README.md">Explore the docs ↗</a><a class="button" href="#docs">Read the technical references</a></div>
+      </div>
+    </div></section>
+  </main>
+  <footer><div class="wrap"><span>© Supplier Sync · Self-hosted supplier catalog</span><span>Rust · React · PostgreSQL · AGPLv3</span></div></footer>
+  <script>
+    const button = document.getElementById("theme-toggle");
+    const storageKey = "supplier-sync-landing-theme";
+    function setTheme(theme) {
+      document.documentElement.dataset.theme = theme;
+      const light = theme === "light";
+      button.textContent = light ? "☾ Dark" : "☼ Light";
+      button.setAttribute("aria-label", `Switch to ${light ? "dark" : "light"} mode`);
+    }
+    let savedTheme = null;
+    try { savedTheme = localStorage.getItem(storageKey); } catch {}
+    setTheme(savedTheme || "dark");
+    const githubPagesOwner = location.hostname.match(/^([^.]+)\.github\.io$/)?.[1];
+    if (githubPagesOwner) {
+      const repository = location.pathname.split("/").filter(Boolean)[0] || `${githubPagesOwner}.github.io`;
+      document.querySelectorAll("[data-source]").forEach((link) => {
+        link.href = `https://github.com/${githubPagesOwner}/${repository}/blob/main/doc/${link.dataset.source}`;
+      });
+    }
+    button.addEventListener("click", () => {
+      const theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+      setTheme(theme);
+      try { localStorage.setItem(storageKey, theme); } catch {}
+    });
+  </script>
+</body>
+</html>
