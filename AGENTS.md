@@ -1,5 +1,16 @@
 # Agent instructions
 
+## Working rules
+
+- Follow the most specific `AGENTS.md` that applies to the files being changed;
+  more local instructions supplement these repository rules.
+- Keep changes within the requested scope. Avoid unrelated refactors and review
+  the final diff for accidental changes.
+- Read the backend or frontend guides below only when changing that area. For
+  other work, consult only the relevant documentation.
+- Treat the linked guides as the source of truth; do not duplicate their detailed
+  conventions here.
+
 Before making backend changes, read:
 
 - `doc/backend.md` for backend rules and verification commands.
