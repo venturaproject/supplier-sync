@@ -39,6 +39,9 @@
     .github, .theme-toggle { border: 1px solid var(--line); border-radius: 5px; padding: 9px 12px; }
     .theme-toggle { background: var(--panel); color: var(--text); font: 11px var(--mono); cursor: pointer; }
     .github:hover, .theme-toggle:hover { border-color: var(--accent); }
+    .language-switcher { display: inline-flex; align-items: center; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel); }
+    .language-switcher button { min-width: 28px; height: 24px; padding: 0 6px; border: 0; border-radius: 5px; background: transparent; color: var(--muted); font: 700 9px var(--sans); cursor: pointer; }
+    .language-switcher button[aria-pressed="true"] { background: var(--panel-2); color: var(--text); box-shadow: 0 1px 2px #0002; }
     .hero { padding: 58px 0 42px; }
     .hero-image { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 25px 90px #00c9eb20; }
     .hero-copy { max-width: 760px; padding: 30px 0 0; }
@@ -94,86 +97,187 @@
 </head>
 <body>
   <header>
-    <nav class="wrap" aria-label="Main navigation">
-      <a class="brand" href="#top" aria-label="Supplier Sync home"><span class="brand-mark" aria-hidden="true">↻</span>Supplier Sync</a>
+    <nav class="wrap" aria-label="Main navigation" data-i18n-aria-label="nav.label">
+      <a class="brand" href="#top" aria-label="Supplier Sync home" data-i18n-aria-label="brand.home"><span class="brand-mark" aria-hidden="true">↻</span>Supplier Sync</a>
       <div class="links">
-        <a href="#features">Features</a><a href="#architecture">Architecture</a><a href="#docs">Docs</a>
+        <a href="#features" data-i18n="nav.features">Features</a><a href="#architecture" data-i18n="nav.architecture">Architecture</a><a href="#docs" data-i18n="nav.docs">Docs</a>
+        <div class="language-switcher" id="language-switcher" role="group" aria-label="Language">
+          <button type="button" data-language="en" aria-pressed="true">EN</button>
+          <button type="button" data-language="es" aria-pressed="false">ES</button>
+        </div>
         <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Switch to light mode">☼ Light</button>
       </div>
     </nav>
   </header>
   <main id="top">
     <section class="hero"><div class="wrap">
-      <img class="hero-image" src="header.png" alt="Supplier Sync supplier catalog and stock synchronization overview">
+      <img class="hero-image" src="header.png" alt="Supplier Sync supplier catalog and stock synchronization overview" data-i18n-alt="hero.imageAlt">
       <div class="hero-copy">
-        <div class="eyebrow">Self-hosted · supplier catalog</div>
-        <h1>Sync, normalize and serve your <span>supplier catalog.</span></h1>
-        <p class="lead">A self-hosted foundation to import supplier product and stock data, normalize it, and provide the latest catalog through a secure API. Built with Rust, PostgreSQL, React, and Docker Compose.</p>
-        <div class="actions"><a class="button primary" href="README.md" data-source="README.md">Documentation index ↗</a><a class="button" href="#docs">Technical documentation</a></div>
+        <div class="eyebrow" data-i18n="hero.eyebrow">Self-hosted · supplier catalog</div>
+        <h1 data-i18n-html="hero.title">Sync, normalize and serve your <span>supplier catalog.</span></h1>
+        <p class="lead" data-i18n="hero.description">A self-hosted foundation to import supplier product and stock data, normalize it, and provide the latest catalog through a secure API. Built with Rust, PostgreSQL, React, and Docker Compose.</p>
+        <div class="actions"><a class="button primary" href="README.md" data-source="README.md" data-i18n="hero.docs">Documentation index ↗</a><a class="button" href="#docs" data-i18n="hero.technicalDocs">Technical documentation</a></div>
       </div>
     </div></section>
     <div class="strip"><div class="wrap">
-      <span><strong>Connectors</strong> · DummyJSON / FakeStore</span><span><strong>Backend</strong> · Rust / Axum</span>
-      <span><strong>Catalog</strong> · PostgreSQL / SQLx</span><span><strong>Backoffice</strong> · React / TypeScript</span>
-      <span><strong>License</strong> · AGPLv3</span>
+      <span><strong data-i18n="stack.connectors">Connectors</strong> · DummyJSON / FakeStore</span><span><strong data-i18n="stack.backend">Backend</strong> · Rust / Axum</span>
+      <span><strong data-i18n="stack.catalog">Catalog</strong> · PostgreSQL / SQLx</span><span><strong data-i18n="stack.backoffice">Backoffice</strong> · React / TypeScript</span>
+      <span><strong data-i18n="stack.license">License</strong> · AGPLv3</span>
     </div></div>
     <section class="content" id="features"><div class="wrap">
       <div class="section-head">
-        <div><div class="kicker">One catalog · clear boundaries</div><h2>From supplier feeds<br>to a useful product catalog.</h2></div>
-        <p class="section-note">Bring source data into one normalized catalog while preserving supplier identity, stock meaning, and a traceable synchronization history.</p>
+        <div><div class="kicker" data-i18n="features.kicker">One catalog · clear boundaries</div><h2 data-i18n-html="features.title">From supplier feeds<br>to a useful product catalog.</h2></div>
+        <p class="section-note" data-i18n="features.description">Bring source data into one normalized catalog while preserving supplier identity, stock meaning, and a traceable synchronization history.</p>
       </div>
       <div class="grid">
-        <article class="card"><div class="number">01 / SOURCES</div><h3>Supplier connectors</h3><p>Start with the configured DummyJSON and FakeStore adapters. New connectors map their provider payloads into canonical catalog data.</p></article>
-        <article class="card"><div class="number">02 / CATALOG</div><h3>Normalized products</h3><p>Keep source identifiers, SKU, brand, category, price, and unknown stock semantics in a unified catalog.</p></article>
-        <article class="card"><div class="number">03 / SYNC</div><h3>Scheduled and manual runs</h3><p>Enable source schedules, synchronize on demand, and inspect outcomes and imported product counts.</p></article>
-        <article class="card"><div class="number">04 / API</div><h3>Secure catalog access</h3><p>Read the paginated catalog through a session-protected API or scoped bearer tokens for API clients.</p></article>
-        <article class="card"><div class="number">05 / OPERATE</div><h3>Operator backoffice</h3><p>Manage sources, users, roles, API clients, product listings, and synchronization history.</p></article>
-        <article class="card"><div class="number">06 / DEPLOY</div><h3>Self-hosted stack</h3><p>Run the service with Docker Compose and PostgreSQL. Database backups are scheduled with verification and retention.</p></article>
+        <article class="card"><div class="number" data-i18n="features.sources.number">01 / SOURCES</div><h3 data-i18n="features.sources.title">Supplier connectors</h3><p data-i18n="features.sources.description">Start with the configured DummyJSON and FakeStore adapters. New connectors map their provider payloads into canonical catalog data.</p></article>
+        <article class="card"><div class="number" data-i18n="features.catalog.number">02 / CATALOG</div><h3 data-i18n="features.catalog.title">Normalized products</h3><p data-i18n="features.catalog.description">Keep source identifiers, SKU, brand, category, price, and unknown stock semantics in a unified catalog.</p></article>
+        <article class="card"><div class="number" data-i18n="features.sync.number">03 / SYNC</div><h3 data-i18n="features.sync.title">Scheduled and manual runs</h3><p data-i18n="features.sync.description">Enable source schedules, synchronize on demand, and inspect outcomes and imported product counts.</p></article>
+        <article class="card"><div class="number" data-i18n="features.api.number">04 / API</div><h3 data-i18n="features.api.title">Secure catalog access</h3><p data-i18n="features.api.description">Read the paginated catalog through a session-protected API or scoped bearer tokens for API clients.</p></article>
+        <article class="card"><div class="number" data-i18n="features.operate.number">05 / OPERATE</div><h3 data-i18n="features.operate.title">Operator backoffice</h3><p data-i18n="features.operate.description">Manage sources, users, roles, API clients, product listings, and synchronization history.</p></article>
+        <article class="card"><div class="number" data-i18n="features.deploy.number">06 / DEPLOY</div><h3 data-i18n="features.deploy.title">Self-hosted stack</h3><p data-i18n="features.deploy.description">Run the service with Docker Compose and PostgreSQL. Database backups are scheduled with verification and retention.</p></article>
       </div>
     </div></section>
     <section class="content" id="architecture" style="padding-top:0"><div class="wrap">
       <div class="section-head">
-        <div><div class="kicker">Maintainable by design</div><h2>Explicit layers.<br>SQL you can inspect.</h2></div>
-        <p class="section-note">Supplier Sync is moving toward a Cargo workspace with inward-facing application ports, explicit SQLx persistence, and thin HTTP adapters.</p>
+        <div><div class="kicker" data-i18n="architecture.kicker">Maintainable by design</div><h2 data-i18n-html="architecture.title">Explicit layers.<br>SQL you can inspect.</h2></div>
+        <p class="section-note" data-i18n="architecture.description">Supplier Sync is moving toward a Cargo workspace with inward-facing application ports, explicit SQLx persistence, and thin HTTP adapters.</p>
       </div>
       <div class="grid">
-        <article class="card"><div class="number">DOMAIN &amp; APPLICATION</div><h3>Business rules inward</h3><p>Canonical catalog concepts and use cases stay independent from Axum, SQLx, and supplier wire formats.</p></article>
-        <article class="card"><div class="number">INFRASTRUCTURE</div><h3>Explicit adapters</h3><p>Axum, PostgreSQL queries, and supplier HTTP clients live at the system boundaries. No ORM is used.</p></article>
-        <article class="card"><div class="number">SERVER</div><h3>Composition root</h3><p>The server selects concrete adapters and wires them to application ports.</p></article>
+        <article class="card"><div class="number" data-i18n="architecture.domain.number">DOMAIN &amp; APPLICATION</div><h3 data-i18n="architecture.domain.title">Business rules inward</h3><p data-i18n="architecture.domain.description">Canonical catalog concepts and use cases stay independent from Axum, SQLx, and supplier wire formats.</p></article>
+        <article class="card"><div class="number" data-i18n="architecture.infrastructure.number">INFRASTRUCTURE</div><h3 data-i18n="architecture.infrastructure.title">Explicit adapters</h3><p data-i18n="architecture.infrastructure.description">Axum, PostgreSQL queries, and supplier HTTP clients live at the system boundaries. No ORM is used.</p></article>
+        <article class="card"><div class="number" data-i18n="architecture.server.number">SERVER</div><h3 data-i18n="architecture.server.title">Composition root</h3><p data-i18n="architecture.server.description">The server selects concrete adapters and wires them to application ports.</p></article>
       </div>
     </div></section>
     <section class="content" id="docs" style="padding-top:0"><div class="wrap">
       <div class="section-head">
-        <div><div class="kicker">Project documentation</div><h2>Explore the docs.</h2></div>
-        <p class="section-note">Architecture, implementation, and design references maintained alongside the code.</p>
+        <div><div class="kicker" data-i18n="docs.kicker">Project documentation</div><h2 data-i18n="docs.title">Explore the docs.</h2></div>
+        <p class="section-note" data-i18n="docs.description">Architecture, implementation, and design references maintained alongside the code.</p>
       </div>
       <div class="docs">
-        <a class="doc-link" href="architecture.md" data-source="architecture.md"><strong>System architecture</strong><span>Components, dependency boundaries, request flows, and known gaps.</span></a>
-        <a class="doc-link" href="design-principles.md" data-source="design-principles.md"><strong>Design principles</strong><span>DDD, SOLID, Clean Architecture, repositories, and CQRS-lite.</span></a>
-        <a class="doc-link" href="backend.md" data-source="backend.md"><strong>Backend</strong><span>Rust layers, SQLx, migrations, and verification commands.</span></a>
-        <a class="doc-link" href="frontend.md" data-source="frontend.md"><strong>Frontend</strong><span>React structure, API boundaries, and shadcn-style UI conventions.</span></a>
-        <a class="doc-link" href="README.md" data-source="README.md"><strong>Documentation index</strong><span>Project documentation and the complete list of technical references.</span></a>
+        <a class="doc-link" href="architecture.md" data-source="architecture.md"><strong data-i18n="docs.architecture.title">System architecture</strong><span data-i18n="docs.architecture.description">Components, dependency boundaries, request flows, and known gaps.</span></a>
+        <a class="doc-link" href="design-principles.md" data-source="design-principles.md"><strong data-i18n="docs.principles.title">Design principles</strong><span data-i18n="docs.principles.description">DDD, SOLID, Clean Architecture, repositories, and CQRS-lite.</span></a>
+        <a class="doc-link" href="backend.md" data-source="backend.md"><strong data-i18n="docs.backend.title">Backend</strong><span data-i18n="docs.backend.description">Rust layers, SQLx, migrations, and verification commands.</span></a>
+        <a class="doc-link" href="frontend.md" data-source="frontend.md"><strong data-i18n="docs.frontend.title">Frontend</strong><span data-i18n="docs.frontend.description">React structure, API boundaries, and shadcn-style UI conventions.</span></a>
+        <a class="doc-link" href="README.md" data-source="README.md"><strong data-i18n="docs.index.title">Documentation index</strong><span data-i18n="docs.index.description">Project documentation and the complete list of technical references.</span></a>
       </div>
     </div></section>
     <section class="content" style="padding-top:0"><div class="wrap">
-      <div class="cta"><div><h2>Run it locally.</h2><p>Start the self-hosted development stack with Docker Compose and explore the backoffice and API.</p></div>
-        <div class="actions"><a class="button primary" href="README.md" data-source="README.md">Explore the docs ↗</a><a class="button" href="#docs">Read the technical references</a></div>
+      <div class="cta"><div><h2 data-i18n="cta.title">Run it locally.</h2><p data-i18n="cta.description">Start the self-hosted development stack with Docker Compose and explore the backoffice and API.</p></div>
+        <div class="actions"><a class="button primary" href="README.md" data-source="README.md" data-i18n="cta.docs">Explore the docs ↗</a><a class="button" href="#docs" data-i18n="cta.references">Read the technical references</a></div>
       </div>
     </div></section>
   </main>
-  <footer><div class="wrap"><span>© Supplier Sync · Self-hosted supplier catalog</span><span>Rust · React · PostgreSQL · AGPLv3</span></div></footer>
+  <footer><div class="wrap"><span data-i18n="footer.tagline">© Supplier Sync · Self-hosted supplier catalog</span><span>Rust · React · PostgreSQL · AGPLv3</span></div></footer>
   <script>
+    const translations = {
+      es: {
+        "page.title": "Supplier Sync — Catálogo y sincronización de proveedores",
+        "page.description": "Una plataforma autoalojada de sincronización de catálogos y stock de proveedores con una API en Rust.",
+        "nav.label": "Navegación principal", "brand.home": "Inicio de Supplier Sync",
+        "hero.imageAlt": "Resumen visual de Supplier Sync para sincronizar catálogos y stock de proveedores",
+        "nav.features": "Funciones", "nav.architecture": "Arquitectura", "nav.docs": "Documentación",
+        "hero.eyebrow": "Autoalojado · catálogo de proveedores",
+        "hero.title": "Sincroniza, normaliza y ofrece tu <span>catálogo de proveedores.</span>",
+        "hero.description": "Una base autoalojada para importar y normalizar productos y stock de proveedores, y ofrecer el catálogo actualizado mediante una API segura. Desarrollada con Rust, PostgreSQL, React y Docker Compose.",
+        "hero.docs": "Índice de documentación ↗", "hero.technicalDocs": "Documentación técnica",
+        "stack.connectors": "Conectores", "stack.backend": "Backend", "stack.catalog": "Catálogo",
+        "stack.backoffice": "Panel", "stack.license": "Licencia",
+        "features.kicker": "Un catálogo · límites claros",
+        "features.title": "De los feeds de proveedores<br>a un catálogo de productos útil.",
+        "features.description": "Unifica los datos de origen preservando la identidad del proveedor, el significado del stock y un historial de sincronización trazable.",
+        "features.sources.number": "01 / FUENTES", "features.sources.title": "Conectores de proveedores",
+        "features.sources.description": "Empieza con los adaptadores DummyJSON y FakeStore. Los nuevos conectores traducen sus datos al modelo canónico del catálogo.",
+        "features.catalog.number": "02 / CATÁLOGO", "features.catalog.title": "Productos normalizados",
+        "features.catalog.description": "Conserva identificadores de origen, SKU, marca, categoría, precio y la diferencia entre stock desconocido y cero.",
+        "features.sync.number": "03 / SINCRONIZACIÓN", "features.sync.title": "Ejecuciones programadas y manuales",
+        "features.sync.description": "Programa las fuentes, sincroniza cuando lo necesites y consulta los resultados y productos importados.",
+        "features.api.number": "04 / API", "features.api.title": "Acceso seguro al catálogo",
+        "features.api.description": "Consulta el catálogo paginado con una sesión protegida o tokens de acceso con permisos limitados.",
+        "features.operate.number": "05 / OPERACIÓN", "features.operate.title": "Panel de administración",
+        "features.operate.description": "Gestiona fuentes, usuarios, roles, clientes API, productos e historial de sincronización.",
+        "features.deploy.number": "06 / DESPLIEGUE", "features.deploy.title": "Infraestructura autoalojada",
+        "features.deploy.description": "Ejecuta el servicio con Docker Compose y PostgreSQL. Las copias de seguridad se verifican y conservan según una política configurable.",
+        "architecture.kicker": "Diseñado para poder mantenerlo",
+        "architecture.title": "Capas explícitas.<br>SQL que puedes revisar.",
+        "architecture.description": "Supplier Sync avanza hacia un workspace Cargo con puertos de aplicación orientados hacia dentro, persistencia SQLx explícita y adaptadores HTTP delgados.",
+        "architecture.domain.number": "DOMINIO Y APLICACIÓN", "architecture.domain.title": "Reglas de negocio hacia dentro",
+        "architecture.domain.description": "Los conceptos del catálogo y los casos de uso son independientes de Axum, SQLx y los formatos de proveedores.",
+        "architecture.infrastructure.number": "INFRAESTRUCTURA", "architecture.infrastructure.title": "Adaptadores explícitos",
+        "architecture.infrastructure.description": "Axum, las consultas PostgreSQL y los clientes HTTP de proveedores viven en los límites del sistema. No se usa un ORM.",
+        "architecture.server.number": "SERVIDOR", "architecture.server.title": "Raíz de composición",
+        "architecture.server.description": "El servidor selecciona los adaptadores concretos y los conecta con los puertos de aplicación.",
+        "docs.kicker": "Documentación del proyecto", "docs.title": "Explora la documentación.",
+        "docs.description": "Referencias de arquitectura, implementación y diseño mantenidas junto al código.",
+        "docs.architecture.title": "Arquitectura del sistema", "docs.architecture.description": "Componentes, dependencias, flujos de petición y brechas conocidas.",
+        "docs.principles.title": "Principios de diseño", "docs.principles.description": "DDD, SOLID, Clean Architecture, repositorios y CQRS ligero.",
+        "docs.backend.title": "Backend", "docs.backend.description": "Capas Rust, SQLx, migraciones y comandos de verificación.",
+        "docs.frontend.title": "Frontend", "docs.frontend.description": "Estructura React, límites de API y convenciones de UI shadcn.",
+        "docs.index.title": "Índice de documentación", "docs.index.description": "Documentación del proyecto y listado completo de referencias técnicas.",
+        "cta.title": "Ejecútalo localmente.",
+        "cta.description": "Inicia el entorno autoalojado con Docker Compose y explora el panel y la API.",
+        "cta.docs": "Explora la documentación ↗", "cta.references": "Ver referencias técnicas",
+        "footer.tagline": "© Supplier Sync · Catálogo autoalojado de proveedores",
+        "theme.light": "☼ Claro", "theme.dark": "☾ Oscuro",
+      },
+    };
+    const languageSwitcher = document.getElementById("language-switcher");
     const button = document.getElementById("theme-toggle");
     const storageKey = "supplier-sync-landing-theme";
+    const languageStorageKey = "supplier-sync-landing-language";
+    const originalText = new Map(
+      [...document.querySelectorAll("[data-i18n]")].map((element) => [element.dataset.i18n, element.textContent]),
+    );
+    const originalHtml = new Map(
+      [...document.querySelectorAll("[data-i18n-html]")].map((element) => [element.dataset.i18nHtml, element.innerHTML]),
+    );
+    const originalAttributes = new Map(
+      [...document.querySelectorAll("[data-i18n-alt], [data-i18n-aria-label]")].flatMap((element) => [
+        ...(element.dataset.i18nAlt ? [[element.dataset.i18nAlt, ["alt", element.getAttribute("alt")]]] : []),
+        ...(element.dataset.i18nAriaLabel ? [[element.dataset.i18nAriaLabel, ["aria-label", element.getAttribute("aria-label")]]] : []),
+      ]),
+    );
+    const originalDescription = document.querySelector('meta[name="description"]').content;
+    let language = "en";
+    function setLanguage(nextLanguage) {
+      language = nextLanguage;
+      const dictionary = translations[language] ?? {};
+      document.documentElement.lang = language;
+      document.title = dictionary["page.title"] || "Supplier Sync — Supplier Catalog & Stock Synchronization";
+      document.querySelector('meta[name="description"]').content = dictionary["page.description"] || originalDescription;
+      document.querySelectorAll("[data-i18n]").forEach((element) => {
+        const key = element.dataset.i18n;
+        element.textContent = dictionary[key] ?? originalText.get(key);
+      });
+      document.querySelectorAll("[data-i18n-html]").forEach((element) => {
+        const key = element.dataset.i18nHtml;
+        element.innerHTML = dictionary[key] ?? originalHtml.get(key);
+      });
+      document.querySelectorAll("[data-i18n-alt], [data-i18n-aria-label]").forEach((element) => {
+        const key = element.dataset.i18nAlt || element.dataset.i18nAriaLabel;
+        const [attribute, originalValue] = originalAttributes.get(key);
+        element.setAttribute(attribute, dictionary[key] ?? originalValue);
+      });
+      languageSwitcher.setAttribute("aria-label", language === "es" ? "Idioma" : "Language");
+      languageSwitcher.querySelectorAll("[data-language]").forEach((languageOption) => {
+        languageOption.setAttribute("aria-pressed", String(languageOption.dataset.language === language));
+      });
+      setTheme(document.documentElement.dataset.theme || "dark");
+    }
     function setTheme(theme) {
       document.documentElement.dataset.theme = theme;
       const light = theme === "light";
-      button.textContent = light ? "☾ Dark" : "☼ Light";
-      button.setAttribute("aria-label", `Switch to ${light ? "dark" : "light"} mode`);
+      button.textContent = translations[language]?.[light ? "theme.dark" : "theme.light"] ?? (light ? "☾ Dark" : "☼ Light");
+      button.setAttribute("aria-label", language === "es"
+        ? `Cambiar al tema ${light ? "oscuro" : "claro"}`
+        : `Switch to ${light ? "dark" : "light"} mode`);
     }
     let savedTheme = null;
     try { savedTheme = localStorage.getItem(storageKey); } catch {}
     setTheme(savedTheme || "dark");
+    let savedLanguage = null;
+    try { savedLanguage = localStorage.getItem(languageStorageKey); } catch {}
+    setLanguage(savedLanguage || (navigator.language.toLowerCase().startsWith("es") ? "es" : "en"));
     const githubPagesOwner = location.hostname.match(/^([^.]+)\.github\.io$/)?.[1];
     if (githubPagesOwner) {
       const repository = location.pathname.split("/").filter(Boolean)[0] || `${githubPagesOwner}.github.io`;
@@ -185,6 +289,12 @@
       const theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
       setTheme(theme);
       try { localStorage.setItem(storageKey, theme); } catch {}
+    });
+    languageSwitcher.addEventListener("click", (event) => {
+      const option = event.target.closest("[data-language]");
+      if (!option) return;
+      setLanguage(option.dataset.language);
+      try { localStorage.setItem(languageStorageKey, option.dataset.language); } catch {}
     });
   </script>
 </body>
