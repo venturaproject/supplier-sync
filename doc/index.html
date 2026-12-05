@@ -39,9 +39,9 @@
     .github, .theme-toggle { border: 1px solid var(--line); border-radius: 5px; padding: 9px 12px; }
     .theme-toggle { background: var(--panel); color: var(--text); font: 11px var(--mono); cursor: pointer; }
     .github:hover, .theme-toggle:hover { border-color: var(--accent); }
-    .language-switcher { display: inline-flex; align-items: center; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel); }
-    .language-switcher button { min-width: 28px; height: 24px; padding: 0 6px; border: 0; border-radius: 5px; background: transparent; color: var(--muted); font: 700 9px var(--sans); cursor: pointer; }
-    .language-switcher button[aria-pressed="true"] { background: var(--panel-2); color: var(--text); box-shadow: 0 1px 2px #0002; }
+    .language-switcher { display: inline-flex; gap: 3px; padding: 3px; border: 1px solid var(--line); border-radius: 5px; }
+    .language-switcher button { border: 0; border-radius: 3px; padding: 6px 7px; background: transparent; color: var(--muted); font: 10px var(--mono); cursor: pointer; }
+    .language-switcher button[aria-pressed="true"] { background: var(--panel-2); color: var(--accent); }
     .hero { padding: 58px 0 42px; }
     .hero-image { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 25px 90px #00c9eb20; }
     .hero-copy { max-width: 760px; padding: 30px 0 0; }
@@ -102,8 +102,8 @@
       <div class="links">
         <a href="#features" data-i18n="nav.features">Features</a><a href="#architecture" data-i18n="nav.architecture">Architecture</a><a href="#docs" data-i18n="nav.docs">Docs</a>
         <div class="language-switcher" id="language-switcher" role="group" aria-label="Language">
-          <button type="button" data-language="en" aria-pressed="true">EN</button>
           <button type="button" data-language="es" aria-pressed="false">ES</button>
+          <button type="button" data-language="en" aria-pressed="true">EN</button>
         </div>
         <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Switch to light mode">☼ Light</button>
       </div>
@@ -290,11 +290,11 @@
       setTheme(theme);
       try { localStorage.setItem(storageKey, theme); } catch {}
     });
-    languageSwitcher.addEventListener("click", (event) => {
-      const option = event.target.closest("[data-language]");
-      if (!option) return;
-      setLanguage(option.dataset.language);
-      try { localStorage.setItem(languageStorageKey, option.dataset.language); } catch {}
+    languageSwitcher.querySelectorAll("[data-language]").forEach((option) => {
+      option.addEventListener("click", () => {
+        setLanguage(option.dataset.language);
+        try { localStorage.setItem(languageStorageKey, option.dataset.language); } catch {}
+      });
     });
   </script>
 </body>
