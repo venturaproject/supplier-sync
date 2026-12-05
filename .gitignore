@@ -9,3 +9,5 @@
 /frontend/*.tsbuildinfo
 /backups/
 .playwright-mcp/
+# Local task notes may contain private project context.
+/TODO.md
