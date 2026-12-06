@@ -91,6 +91,15 @@ Product prices are represented as integer minor units. A provider with no stock
 field must preserve unknown stock as `null`, not invent a zero value. The
 DummyJSON/FakeStore currency assumption is demo-only USD.
 
+## Supplier response limits
+
+Treat supplier responses as untrusted input. Enforce a maximum response-body
+size while streaming bytes, before JSON deserialization; checking `Content-Length`
+or product counts only after parsing is not sufficient because the body may be
+chunked or oversized. Keep existing request timeouts and bound pagination and
+product counts as well. Add tests proving the byte limit rejects oversized
+responses without appending the over-limit chunk.
+
 Optional source tokens are encrypted with AES-256-GCM before being persisted.
 Set `SUPPLIER_SYNC_CREDENTIALS_KEY` to a dedicated 32-byte key encoded as
 64 hexadecimal characters to save a token; generate one with

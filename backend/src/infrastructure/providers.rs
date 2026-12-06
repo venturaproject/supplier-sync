@@ -1,5 +1,7 @@
 use std::time::Duration;
 
+use serde::de::DeserializeOwned;
+
 use crate::{
     application::catalog::ProductProvider,
     domain::catalog::{DummyJsonProductPage, FakeStoreProduct, NormalizedProduct},
@@ -9,6 +11,33 @@ const DUMMY_JSON_PRODUCTS_URL: &str = "https://dummyjson.com/products";
 const FAKE_STORE_PRODUCTS_URL: &str = "https://fakestoreapi.com/products";
 const PAGE_SIZE: u32 = 100;
 const MAX_PRODUCTS: u32 = 1_000;
+const MAX_PROVIDER_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+
+async fn parse_bounded_json<T: DeserializeOwned>(
+    mut response: reqwest::Response,
+) -> anyhow::Result<T> {
+    if let Some(content_length) = response.content_length() {
+        anyhow::ensure!(
+            content_length <= MAX_PROVIDER_RESPONSE_BYTES as u64,
+            "provider response too large"
+        );
+    }
+
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        append_bounded_chunk(&mut body, &chunk, MAX_PROVIDER_RESPONSE_BYTES)?;
+    }
+    Ok(serde_json::from_slice(&body)?)
+}
+
+fn append_bounded_chunk(body: &mut Vec<u8>, chunk: &[u8], max_bytes: usize) -> anyhow::Result<()> {
+    let remaining = max_bytes
+        .checked_sub(body.len())
+        .ok_or_else(|| anyhow::anyhow!("provider response too large"))?;
+    anyhow::ensure!(chunk.len() <= remaining, "provider response too large");
+    body.extend_from_slice(chunk);
+    Ok(())
+}
 
 pub struct DummyJson {
     client: reqwest::Client,
@@ -36,15 +65,14 @@ impl ProductProvider for DummyJson {
         let mut skip = 0;
         let mut total = None;
         loop {
-            let page: DummyJsonProductPage = self
+            let response = self
                 .client
                 .get(DUMMY_JSON_PRODUCTS_URL)
                 .query(&[("limit", PAGE_SIZE), ("skip", skip)])
                 .send()
                 .await?
-                .error_for_status()?
-                .json()
-                .await?;
+                .error_for_status()?;
+            let page: DummyJsonProductPage = parse_bounded_json(response).await?;
             if page.limit == 0 || page.products.len() > PAGE_SIZE as usize {
                 anyhow::bail!("invalid provider page");
             }
@@ -93,14 +121,13 @@ impl ProductProvider for FakeStore {
     }
 
     async fn fetch_products(&self) -> anyhow::Result<Vec<NormalizedProduct>> {
-        let products: Vec<FakeStoreProduct> = self
+        let response = self
             .client
             .get(FAKE_STORE_PRODUCTS_URL)
             .send()
             .await?
-            .error_for_status()?
-            .json()
-            .await?;
+            .error_for_status()?;
+        let products: Vec<FakeStoreProduct> = parse_bounded_json(response).await?;
         if products.len() > MAX_PRODUCTS as usize {
             anyhow::bail!("provider product limit exceeded");
         }
@@ -111,5 +138,31 @@ impl ProductProvider for FakeStore {
                     .map_err(|_| anyhow::anyhow!("invalid provider product"))
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::append_bounded_chunk;
+
+    #[test]
+    fn bounded_body_accepts_chunks_up_to_the_limit() {
+        let mut body = Vec::new();
+        append_bounded_chunk(&mut body, b"123", 5).unwrap();
+        append_bounded_chunk(&mut body, b"45", 5).unwrap();
+        assert_eq!(body, b"12345");
+    }
+
+    #[test]
+    fn bounded_body_rejects_a_chunk_that_exceeds_the_limit() {
+        let mut body = b"123".to_vec();
+        assert!(append_bounded_chunk(&mut body, b"456", 5).is_err());
+        assert_eq!(body, b"123");
+    }
+
+    #[test]
+    fn bounded_body_rejects_an_already_oversized_buffer() {
+        let mut body = b"123456".to_vec();
+        assert!(append_bounded_chunk(&mut body, b"", 5).is_err());
     }
 }
