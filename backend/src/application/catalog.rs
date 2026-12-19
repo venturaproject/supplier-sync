@@ -1,7 +1,7 @@
 use std::{sync::Arc, time::Duration};
 
 use crate::domain::catalog::{NormalizedProduct, Product, ProductPage, SupplierSource, SyncRun};
-use chrono::Utc;
+use time::{Duration as TimeDuration, OffsetDateTime};
 
 #[derive(Debug, thiserror::Error)]
 pub enum CatalogError {
@@ -293,12 +293,12 @@ impl CatalogService {
                         continue;
                     }
                 };
-                let now = Utc::now();
+                let now = OffsetDateTime::now_utc();
                 for source in sources
                     .into_iter()
                     .filter(|source| source.enabled && source.sync_interval_minutes.is_some())
                 {
-                    let interval = chrono::Duration::minutes(i64::from(
+                    let interval = TimeDuration::minutes(i64::from(
                         source.sync_interval_minutes.unwrap_or_default(),
                     ));
                     let latest = runs.iter().find(|run| run.source_id == source.id);

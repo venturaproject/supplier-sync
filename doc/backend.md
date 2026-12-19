@@ -1,8 +1,8 @@
 # Backend
 
 This document adapts the backend engineering guidance used in the Tenders
-codebase to Supplier Sync. It is the project-local reference; it does not imply
-that Tenders-only capabilities (file processing, OCR, MCP, etc.) exist here.
+codebase to Supplier Sync. Tenders-only capabilities (such as file processing
+and OCR) are not implied to exist here.
 See [design-principles.md](design-principles.md) for the detailed DDD/SOLID
 rules and review checklist.
 
@@ -30,6 +30,23 @@ rules do not depend on Axum, SQLx, Reqwest, or provider wire schemas. `server`
 is the composition root and wires concrete adapters to ports. New source
 connectors map upstream data into canonical domain types in the provider
 adapter before catalog persistence.
+
+## Remote MCP and OAuth
+
+See [mcp.md](mcp.md) for client setup and endpoint details.
+
+The remote MCP endpoint is `POST /api/mcp` and currently exposes only the
+read-only `search_products` tool. Public clients are registered dynamically and
+authenticate with OAuth Authorization Code + PKCE (`S256`), opaque bearer
+tokens, and refresh-token rotation. Tokens and one-time codes are stored only
+as SHA-256 hashes. The `catalog:read` scope is additionally checked against the
+account's current permission on authorization, refresh, and every MCP request.
+
+Set `MCP_PUBLIC_URL` to the externally reachable HTTPS origin when deployed
+behind a proxy. Discovery uses this configured origin rather than trusting
+forwarded host headers. Local development may leave it blank and use the
+request origin. No supplier credentials or catalog write operations are exposed
+through MCP.
 
 ## Application, commands, queries, and repositories
 
@@ -115,4 +132,10 @@ From `backend/`:
 cargo fmt --check
 cargo test
 cargo clippy --all-targets --all-features -- -D warnings
+cargo audit --ignore RUSTSEC-2026-0459 --ignore RUSTSEC-2023-0071
 ```
+
+The audit exclusions above apply only to `libsqlite3-sys` and `rsa`, which are
+present in SQLx's lockfile through its optional SQLite/MySQL adapters. This
+application enables only SQLx/PostgreSQL; verify that with `cargo tree` before
+retaining these exclusions, and review them if SQLx features change.

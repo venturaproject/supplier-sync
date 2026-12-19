@@ -358,7 +358,7 @@ impl IntoResponse for ApiError {
     }
 }
 
-const SESSION_COOKIE: &str = "supplier_sync_session";
+pub(crate) const SESSION_COOKIE: &str = "supplier_sync_session";
 
 #[derive(Deserialize)]
 struct LoginInput {
@@ -743,7 +743,7 @@ fn auth_error(error: anyhow::Error) -> ApiError {
     }
 }
 
-fn session_token(headers: &HeaderMap) -> Option<String> {
+pub(crate) fn session_token(headers: &HeaderMap) -> Option<String> {
     headers
         .get(header::COOKIE)?
         .to_str()

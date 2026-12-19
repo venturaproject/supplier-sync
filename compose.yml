@@ -44,6 +44,7 @@ services:
       SUPPLIER_SYNC_ADMIN_PASSWORD: ${SUPPLIER_SYNC_ADMIN_PASSWORD:-change-this-admin-password}
       SUPPLIER_SYNC_COOKIE_SECURE: ${SUPPLIER_SYNC_COOKIE_SECURE:-false}
       SUPPLIER_SYNC_CREDENTIALS_KEY: ${SUPPLIER_SYNC_CREDENTIALS_KEY:-}
+      MCP_PUBLIC_URL: ${MCP_PUBLIC_URL:-}
       RUST_LOG: supplier_sync=info,tower_http=info
     volumes:
       - ./backend:/app

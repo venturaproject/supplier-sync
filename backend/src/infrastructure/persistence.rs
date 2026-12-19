@@ -1,5 +1,5 @@
-use chrono::{DateTime, Utc};
 use sqlx::{PgPool, Row};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::infrastructure::secrets::CredentialCipher;
@@ -56,7 +56,7 @@ impl ApiClientRepository for PostgresCatalogRepository {
         client_id: &str,
         secret_hash: &str,
         token_hash: &str,
-        expires_at: DateTime<Utc>,
+        expires_at: OffsetDateTime,
     ) -> anyhow::Result<Option<Vec<String>>> {
         let mut tx = self.pool.begin().await?;
         let scopes = sqlx::query_scalar::<_, Vec<String>>("SELECT scopes FROM app_api_clients WHERE client_id=$1 AND secret_hash=$2 AND active=TRUE AND EXISTS(SELECT 1 FROM app_users WHERE id=owner_id AND active=TRUE) FOR UPDATE")
@@ -539,7 +539,7 @@ impl AuthRepository for PostgresCatalogRepository {
                     "id": row.try_get::<Uuid,_>("id")?,
                     "event_type": row.try_get::<String,_>("event_type")?,
                     "details": row.try_get::<serde_json::Value,_>("details")?,
-                    "created_at": row.try_get::<DateTime<Utc>,_>("created_at")?,
+                    "created_at": row.try_get::<OffsetDateTime,_>("created_at")?,
                     "actor_display_name": row.try_get::<Option<String>,_>("actor_display_name")?,
                     "actor_email": row.try_get::<Option<String>,_>("actor_email")?,
                 }))
@@ -850,7 +850,7 @@ fn source_from_row(row: &sqlx::postgres::PgRow) -> anyhow::Result<SupplierSource
         sync_interval_minutes: row.try_get("sync_interval_minutes")?,
         credential_username: row.try_get("credential_username")?,
         has_token: row.try_get("has_token")?,
-        last_synced_at: row.try_get::<Option<DateTime<Utc>>, _>("last_synced_at")?,
+        last_synced_at: row.try_get::<Option<OffsetDateTime>, _>("last_synced_at")?,
     })
 }
 

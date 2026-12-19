@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use chrono::{Duration, Utc};
 use sha2::{Digest, Sha256};
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::domain::api_client::{API_CLIENT_SCOPES, ApiClient, ApiClientRepository};
@@ -76,7 +76,7 @@ impl ApiClientService {
                 client_id,
                 &hash(secret),
                 &hash(&access_token),
-                Utc::now() + Duration::hours(1),
+                OffsetDateTime::now_utc() + Duration::hours(1),
             )
             .await?
             .ok_or_else(|| anyhow::anyhow!("unauthenticated"))?;

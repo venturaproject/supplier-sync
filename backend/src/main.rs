@@ -2,7 +2,8 @@ use std::{net::SocketAddr, str::FromStr, sync::Arc, time::Duration};
 
 use sqlx::postgres::PgPoolOptions;
 use supplier_sync::infrastructure::{
-    http,
+    http, mcp_http,
+    mcp_oauth::PostgresMcpOAuthRepository,
     persistence::PostgresCatalogRepository,
     providers::{DummyJson, FakeStore},
     secrets::CredentialCipher,
@@ -12,6 +13,7 @@ use supplier_sync::{
         api_clients::ApiClientService,
         auth::{AuthRepository, AuthService},
         catalog::{CatalogRepository, CatalogService, ProductProvider},
+        mcp_oauth::McpOAuthService,
     },
     domain::api_client::ApiClientRepository as ApiClientRepositoryPort,
     infrastructure::security::{Argon2Passwords, RandomSessionTokens},
@@ -37,6 +39,7 @@ async fn main() -> anyhow::Result<()> {
     sqlx::migrate!("./migrations").run(&pool).await?;
 
     let credential_cipher = CredentialCipher::from_env()?;
+    let mcp_oauth_repository = Arc::new(PostgresMcpOAuthRepository::new(pool.clone()));
     let repository = PostgresCatalogRepository::new(pool, credential_cipher);
     repository.ensure_demo_source().await?;
     let auth_repository: Arc<dyn AuthRepository> = Arc::new(repository.clone());
@@ -59,17 +62,20 @@ async fn main() -> anyhow::Result<()> {
     let api_clients = Arc::new(ApiClientService::new(api_client_repository));
     let cookie_secure = std::env::var("SUPPLIER_SYNC_COOKIE_SECURE")
         .is_ok_and(|value| value.eq_ignore_ascii_case("true"));
-    let app = http::router(catalog, api_clients, auth, cookie_secure).layer(
-        tower_http::trace::TraceLayer::new_for_http().make_span_with(
-            |request: &axum::http::Request<axum::body::Body>| {
-                tracing::info_span!(
-                    "http_request",
-                    method = %request.method(),
-                    path = %request.uri().path()
-                )
-            },
-        ),
-    );
+    let mcp_oauth = Arc::new(McpOAuthService::new(mcp_oauth_repository));
+    let app = http::router(catalog.clone(), api_clients, auth.clone(), cookie_secure)
+        .merge(mcp_http::router(catalog, auth, mcp_oauth))
+        .layer(
+            tower_http::trace::TraceLayer::new_for_http().make_span_with(
+                |request: &axum::http::Request<axum::body::Body>| {
+                    tracing::info_span!(
+                        "http_request",
+                        method = %request.method(),
+                        path = %request.uri().path()
+                    )
+                },
+            ),
+        );
 
     let listener = tokio::net::TcpListener::bind(bind).await?;
     tracing::info!(address = %bind, "supplier sync API listening");

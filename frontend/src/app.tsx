@@ -4,6 +4,7 @@ import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import { t } from "./i18n";
 import { authApi } from "./services/auth-api";
 import { LoginPage } from "./features/auth/login-page";
+import { McpConsentPage } from "./features/mcp/mcp-consent-page";
 const CatalogDashboard = lazy(() => import("./features/catalog/catalog-dashboard").then(({ CatalogDashboard: page }) => ({ default: page })));
 
 const AdminPanel = lazy(() => import("./admin").then(({ AdminPanel: panel }) => ({ default: panel })));
@@ -12,6 +13,7 @@ export function App() {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const location = useLocation();
+  const mcpOAuthReturn = new URLSearchParams(location.search).get("mcp_oauth_return");
   const auth = useQuery({
     queryKey: ["auth"],
     queryFn: authApi.currentAccount,
@@ -19,6 +21,7 @@ export function App() {
   });
   if (auth.data) {
     const account = auth.data;
+    if (location.pathname === "/oauth/consent") return <McpConsentPage />;
     const onLogout = () => {
       queryClient.setQueryData(["auth"], null);
       navigate("/login", { replace: true });
@@ -68,9 +71,18 @@ export function App() {
   if (auth.isPending) {
       return <main className="auth-shell"><p className="muted">{t("common.checkingSession")}</p></main>;
   }
-  if (location.pathname !== "/login") return <Navigate to="/login" replace />;
+  if (location.pathname !== "/login" && location.pathname !== "/oauth/consent") {
+    return <Navigate to="/login" replace />;
+  }
   return <LoginPage onLogin={(account) => {
     queryClient.setQueryData(["auth"], account);
+    const returnTo = mcpOAuthReturn ?? (
+      location.pathname === "/oauth/consent" ? `${location.pathname}${location.search}` : null
+    );
+    if (returnTo?.startsWith("/api/oauth/authorize?") || returnTo?.startsWith("/oauth/consent?")) {
+      window.location.assign(returnTo);
+      return;
+    }
     navigate(account.permissions.includes("users:read") ? "/admin/dashboard" : "/catalog", { replace: true });
   }} />;
 }

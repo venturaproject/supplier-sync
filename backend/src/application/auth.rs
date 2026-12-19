@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
-use chrono::{Duration, Utc};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 #[derive(Clone, Debug, Serialize)]
@@ -12,7 +12,8 @@ pub struct Account {
     pub display_name: String,
     pub role: String,
     pub active: bool,
-    pub created_at: chrono::DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
     pub roles: Vec<String>,
     pub permissions: Vec<String>,
 }
@@ -393,6 +394,6 @@ fn hash_token(token: &str) -> String {
 }
 
 pub const SESSION_TTL_SECONDS: i64 = 7 * 24 * 60 * 60;
-pub fn session_expiry() -> chrono::DateTime<Utc> {
-    Utc::now() + Duration::seconds(SESSION_TTL_SECONDS)
+pub fn session_expiry() -> OffsetDateTime {
+    OffsetDateTime::now_utc() + Duration::seconds(SESSION_TTL_SECONDS)
 }

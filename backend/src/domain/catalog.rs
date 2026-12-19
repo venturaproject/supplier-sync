@@ -1,6 +1,6 @@
-use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[derive(Clone, Debug, Serialize)]
@@ -12,7 +12,8 @@ pub struct SupplierSource {
     pub sync_interval_minutes: Option<i32>,
     pub credential_username: Option<String>,
     pub has_token: bool,
-    pub last_synced_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub last_synced_at: Option<OffsetDateTime>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -28,7 +29,8 @@ pub struct Product {
     pub price_minor: i64,
     pub currency: String,
     pub stock: Option<i32>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub updated_at: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -36,8 +38,10 @@ pub struct SyncRun {
     pub id: Uuid,
     pub source_id: Uuid,
     pub status: String,
-    pub started_at: DateTime<Utc>,
-    pub finished_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub started_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub finished_at: Option<OffsetDateTime>,
     pub fetched_count: i32,
     pub error_code: Option<String>,
 }
