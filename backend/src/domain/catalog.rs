@@ -54,6 +54,21 @@ pub struct ProductPage {
     pub offset: u32,
 }
 
+#[derive(Clone, Debug, Serialize)]
+pub struct ProductChange {
+    pub id: Uuid,
+    pub product_id: Uuid,
+    pub is_initial: bool,
+    pub previous_price_minor: Option<i64>,
+    pub price_minor: i64,
+    pub previous_currency: Option<String>,
+    pub currency: String,
+    pub previous_stock: Option<i32>,
+    pub stock: Option<i32>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub changed_at: OffsetDateTime,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct DummyJsonProductPage {
     pub products: Vec<DummyJsonProduct>,

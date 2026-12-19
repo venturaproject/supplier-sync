@@ -86,6 +86,7 @@ pub fn router(
         )
         .route("/api/v1/sync-runs", get(list_sync_runs))
         .route("/api/v1/products", get(list_products))
+        .route("/api/v1/products/{id}/history", get(product_history))
         .route("/api/v1/sources/{provider}/sync", post(sync_source))
         .with_state(state)
 }
@@ -210,6 +211,26 @@ async fn list_products(
         .await
         .map_err(ApiError)?;
     Ok(Json(products))
+}
+
+#[derive(Deserialize)]
+struct ProductHistoryQuery {
+    limit: Option<u32>,
+}
+
+async fn product_history(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    Path(product_id): Path<uuid::Uuid>,
+    Query(query): Query<ProductHistoryQuery>,
+) -> Result<impl IntoResponse, ApiError> {
+    require_catalog_read(&state, &headers).await?;
+    let history = state
+        .catalog
+        .product_history(product_id, query.limit.unwrap_or(50))
+        .await
+        .map_err(ApiError)?;
+    Ok(Json(history))
 }
 
 #[derive(Deserialize)]

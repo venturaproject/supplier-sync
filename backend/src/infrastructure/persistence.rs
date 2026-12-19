@@ -9,7 +9,7 @@ use crate::{
     },
     application::catalog::{CatalogRepository, SourceCredentials},
     domain::api_client::{ApiClient, ApiClientRepository},
-    domain::catalog::{NormalizedProduct, Product, SupplierSource, SyncRun},
+    domain::catalog::{NormalizedProduct, Product, ProductChange, SupplierSource, SyncRun},
 };
 
 #[derive(Clone)]
@@ -579,7 +579,33 @@ impl CatalogRepository for PostgresCatalogRepository {
         .bind(pattern)
         .fetch_one(&self.pool)
         .await
-        .map_err(Into::into)
+            .map_err(Into::into)
+    }
+
+    async fn product_history(
+        &self,
+        product_id: Uuid,
+        limit: i64,
+    ) -> anyhow::Result<Option<Vec<ProductChange>>> {
+        let exists: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM supplier_products WHERE id=$1)")
+                .bind(product_id)
+                .fetch_one(&self.pool)
+                .await?;
+        if !exists {
+            return Ok(None);
+        }
+        let rows = sqlx::query(
+            "SELECT id,product_id,is_initial,previous_price_minor,price_minor,previous_currency,currency,previous_stock,stock,changed_at FROM supplier_product_changes WHERE product_id=$1 ORDER BY changed_at DESC,id DESC LIMIT $2",
+        )
+        .bind(product_id)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(product_change_from_row)
+            .collect::<anyhow::Result<Vec<_>>>()
+            .map(Some)
     }
 
     async fn list_sources(&self) -> anyhow::Result<Vec<SupplierSource>> {
@@ -838,6 +864,21 @@ fn product_from_row(row: &sqlx::postgres::PgRow) -> anyhow::Result<Product> {
         currency: row.try_get("currency")?,
         stock: row.try_get("stock")?,
         updated_at: row.try_get("updated_at")?,
+    })
+}
+
+fn product_change_from_row(row: &sqlx::postgres::PgRow) -> anyhow::Result<ProductChange> {
+    Ok(ProductChange {
+        id: row.try_get("id")?,
+        product_id: row.try_get("product_id")?,
+        is_initial: row.try_get("is_initial")?,
+        previous_price_minor: row.try_get("previous_price_minor")?,
+        price_minor: row.try_get("price_minor")?,
+        previous_currency: row.try_get("previous_currency")?,
+        currency: row.try_get("currency")?,
+        previous_stock: row.try_get("previous_stock")?,
+        stock: row.try_get("stock")?,
+        changed_at: row.try_get("changed_at")?,
     })
 }
 

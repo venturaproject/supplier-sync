@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { getCoreRowModel, getPaginationRowModel, getSortedRowModel, useReactTable, type ColumnDef, type PaginationState, type SortingState, type Updater } from "@tanstack/react-table";
-import { Check, CheckCircle2, ChevronDown, ChevronUp, Eye, LayoutDashboard, LoaderCircle, LogOut, Moon, Package, Pencil, Play, Plus, RefreshCw, Search, Settings, Store, Sun, Trash2, Users, XCircle } from "lucide-react";
+import { Check, CheckCircle2, ChevronDown, ChevronUp, Eye, History, LayoutDashboard, LoaderCircle, LogOut, Moon, Package, Pencil, Play, Plus, RefreshCw, Search, Settings, Store, Sun, Trash2, Users, XCircle } from "lucide-react";
 import { Badge } from "../../badge";
 import { DataTable } from "../../data-table";
 import { AccountAvatar } from "../../account-avatar";
@@ -16,7 +16,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "../../components/ui/tooltip";
 import { t } from "../../i18n";
 import { toast } from "sonner";
-import type { Account, Product, SupplierProvider, SyncRun } from "../../domain/models";
+import type { Account, Product, ProductChange, SupplierProvider, SyncRun } from "../../domain/models";
 import { catalogApi } from "../../services/catalog-api";
 import { authApi } from "../../services/auth-api";
 import { isSupplierProvider, SOURCE_PROVIDER_OPTIONS } from "./source-providers";
@@ -27,6 +27,10 @@ function formatPrice(minor: number, currency: string): string {
 
 function formatDate(value: string | null): string {
   return value ? new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value)) : t("common.never");
+}
+
+function formatStock(value: number | null): string {
+  return value === null ? t("products.unknownStock") : String(value);
 }
 
 export function CatalogDashboard({ account, onLogout, section, onNavigate }: { account: Account; onLogout: () => void; section: "suppliers" | "products" | "executions"; onNavigate: (path: string) => void }) {
@@ -52,6 +56,7 @@ export function CatalogDashboard({ account, onLogout, section, onNavigate }: { a
   const [syncDialogSources, setSyncDialogSources] = useState<string[]>(["all"]);
   const [syncSourcesListOpen, setSyncSourcesListOpen] = useState(false);
   const [productSorting, setProductSorting] = useState<SortingState>([]);
+  const [historyProduct, setHistoryProduct] = useState<Product | null>(null);
   const [theme, setTheme] = useState<"light" | "dark" | "system">(() => {
     const saved = localStorage.getItem("supplier-admin-theme");
     return saved === "dark" || saved === "system" ? saved : "light";
@@ -65,12 +70,20 @@ export function CatalogDashboard({ account, onLogout, section, onNavigate }: { a
     queryKey: ["products", search, productPagination.pageIndex, productPagination.pageSize],
     queryFn: () => catalogApi.listProducts(productPagination.pageSize, productPagination.pageIndex * productPagination.pageSize, search),
   });
+  const productHistory = useQuery({
+    queryKey: ["product-history", historyProduct?.id],
+    queryFn: () => historyProduct
+      ? catalogApi.productHistory(historyProduct.id)
+      : Promise.resolve([] as ProductChange[]),
+    enabled: historyProduct !== null,
+  });
   const runs = useQuery({ queryKey: ["sync-runs"], queryFn: catalogApi.listRuns });
   const sync = useMutation({
     mutationFn: (provider: SupplierProvider) => catalogApi.synchronize(provider),
     onSuccess: async () => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["products"] }),
+        queryClient.invalidateQueries({ queryKey: ["product-history"] }),
         queryClient.invalidateQueries({ queryKey: ["sync-runs"] }),
         queryClient.invalidateQueries({ queryKey: ["sources"] }),
       ]);
@@ -184,6 +197,20 @@ export function CatalogDashboard({ account, onLogout, section, onNavigate }: { a
     { accessorKey: "sku", header: t("products.sku"), cell: ({ row }) => row.original.sku ?? "—" },
     { accessorKey: "price_minor", header: t("products.price"), cell: ({ row }) => formatPrice(row.original.price_minor, row.original.currency) },
     { accessorKey: "stock", header: t("products.stock"), cell: ({ row }) => row.original.stock ?? t("products.unknownStock") },
+    {
+      id: "history",
+      enableSorting: false,
+      header: t("products.history"),
+      cell: ({ row }) => <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        className="size-8"
+        aria-label={t("products.viewHistory", { product: row.original.title })}
+        title={t("products.viewHistory", { product: row.original.title })}
+        onClick={() => setHistoryProduct(row.original)}
+      ><History className="size-4" /></Button>,
+    },
   ], []);
   const productsTable = useReactTable({
     data: products.data?.items ?? [],
@@ -344,6 +371,40 @@ export function CatalogDashboard({ account, onLogout, section, onNavigate }: { a
             <DialogDescription>{t("sync.errorDescription")}</DialogDescription>
           </DialogHeader>
           <div className="rounded-md border border-rose-200 bg-rose-50 p-3 font-mono text-sm text-rose-800 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-200">{errorRun.error_code}</div>
+        </DialogContent>}
+      </Dialog>
+      <Dialog open={historyProduct !== null} onOpenChange={(open) => { if (!open) setHistoryProduct(null); }}>
+        {historyProduct && <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>{t("products.historyTitle")}</DialogTitle>
+            <DialogDescription>{historyProduct.title}</DialogDescription>
+          </DialogHeader>
+          {productHistory.isPending
+            ? <p className="py-6 text-sm text-muted-foreground">{t("products.historyLoading")}</p>
+            : productHistory.isError
+              ? <p className="py-6 text-sm text-destructive" role="alert">{t("products.historyError")}</p>
+              : productHistory.data.length === 0
+                ? <p className="py-6 text-sm text-muted-foreground">{t("products.historyEmpty")}</p>
+                : <ol className="grid gap-3">
+                  {productHistory.data.map((change) => <li key={change.id} className="grid gap-3 rounded-lg border p-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
+                    <div className="grid gap-1">
+                      <strong className="text-sm font-medium">{change.is_initial
+                        ? t("products.historyBaseline")
+                        : t("products.historyChanged")}</strong>
+                      <span className="text-xs text-muted-foreground">
+                        {t("products.historyPrice")}: {change.is_initial || change.previous_price_minor === null
+                          ? formatPrice(change.price_minor, change.currency)
+                          : `${formatPrice(change.previous_price_minor, change.previous_currency ?? change.currency)} → ${formatPrice(change.price_minor, change.currency)}`}
+                      </span>
+                      <span className="text-xs text-muted-foreground">
+                        {t("products.historyStock")}: {change.is_initial || change.previous_price_minor === null && change.previous_stock === null
+                          ? formatStock(change.stock)
+                          : `${formatStock(change.previous_stock)} → ${formatStock(change.stock)}`}
+                      </span>
+                    </div>
+                    <time className="text-xs text-muted-foreground">{formatDate(change.changed_at)}</time>
+                  </li>)}
+                </ol>}
         </DialogContent>}
       </Dialog>
       <Dialog open={syncDialogOpen} onOpenChange={setSyncDialogOpen}>

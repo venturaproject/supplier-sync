@@ -1,5 +1,5 @@
 import { requestJson } from "../lib/http";
-import type { ProductPage, SupplierProvider, SupplierSource, SyncRun } from "../domain/models";
+import type { ProductChange, ProductPage, SupplierProvider, SupplierSource, SyncRun } from "../domain/models";
 
 export const catalogApi = {
   listSources: () => requestJson<SupplierSource[]>("/api/v1/sources"),
@@ -23,6 +23,9 @@ export const catalogApi = {
   ),
   listProducts: (limit: number, offset: number, query: string) => requestJson<ProductPage>(
     `/api/v1/products?limit=${limit}&offset=${offset}&q=${encodeURIComponent(query)}`,
+  ),
+  productHistory: (id: string) => requestJson<ProductChange[]>(
+    `/api/v1/products/${encodeURIComponent(id)}/history`,
   ),
   listRuns: () => requestJson<SyncRun[]>("/api/v1/sync-runs"),
 };

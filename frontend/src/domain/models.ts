@@ -39,6 +39,19 @@ export type Product = {
 
 export type ProductPage = { items: Product[]; total: number; limit: number; offset: number };
 
+export type ProductChange = {
+  id: string;
+  product_id: string;
+  is_initial: boolean;
+  previous_price_minor: number | null;
+  price_minor: number;
+  previous_currency: string | null;
+  currency: string;
+  previous_stock: number | null;
+  stock: number | null;
+  changed_at: string;
+};
+
 export type SyncRun = {
   id: string;
   source_id: string;

@@ -8,8 +8,8 @@ rules, repository/CQRS guidance, SOLID interpretation, and testing checklist.
 Supplier Sync is a React SPA backed by a Rust HTTP service. Nginx is the
 development edge entrypoint; it proxies browser requests to Vite and API
 requests to Axum. PostgreSQL stores users, access control, supplier sources,
-products, API clients, and sync history. The Compose backup service writes
-database backups to a host-mounted directory.
+products, product-change history, API clients, and sync history. The Compose
+backup service writes database backups to a host-mounted directory.
 
 ```text
 Browser ──► Nginx ──┬──► React/Vite SPA

@@ -1,6 +1,8 @@
 use std::{sync::Arc, time::Duration};
 
-use crate::domain::catalog::{NormalizedProduct, Product, ProductPage, SupplierSource, SyncRun};
+use crate::domain::catalog::{
+    NormalizedProduct, Product, ProductChange, ProductPage, SupplierSource, SyncRun,
+};
 use time::{Duration as TimeDuration, OffsetDateTime};
 
 #[derive(Debug, thiserror::Error)]
@@ -36,6 +38,11 @@ pub trait CatalogRepository: Send + Sync {
         offset: i64,
     ) -> anyhow::Result<Vec<Product>>;
     async fn count_products(&self, search: Option<&str>) -> anyhow::Result<i64>;
+    async fn product_history(
+        &self,
+        product_id: uuid::Uuid,
+        limit: i64,
+    ) -> anyhow::Result<Option<Vec<ProductChange>>>;
     async fn list_sources(&self) -> anyhow::Result<Vec<SupplierSource>>;
     async fn create_source(
         &self,
@@ -116,6 +123,21 @@ impl CatalogService {
             limit,
             offset,
         })
+    }
+
+    pub async fn product_history(
+        &self,
+        product_id: uuid::Uuid,
+        limit: u32,
+    ) -> Result<Vec<ProductChange>, CatalogError> {
+        if !(1..=100).contains(&limit) {
+            return Err(CatalogError::InvalidInput);
+        }
+        self.repository
+            .product_history(product_id, i64::from(limit))
+            .await
+            .map_err(internal)?
+            .ok_or(CatalogError::NotFound)
     }
 
     pub async fn sources(&self) -> Result<Vec<SupplierSource>, CatalogError> {
@@ -329,4 +351,188 @@ fn valid_sync_interval(interval: Option<i32>) -> bool {
 
 fn internal(error: anyhow::Error) -> CatalogError {
     CatalogError::Internal(error)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    struct FakeCatalogRepository {
+        history: Option<Vec<ProductChange>>,
+        fail_history: bool,
+        calls: AtomicUsize,
+        last_limit: AtomicUsize,
+    }
+
+    impl FakeCatalogRepository {
+        fn with_history(history: Option<Vec<ProductChange>>) -> Self {
+            Self {
+                history,
+                fail_history: false,
+                calls: AtomicUsize::new(0),
+                last_limit: AtomicUsize::new(0),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl CatalogRepository for FakeCatalogRepository {
+        async fn list_products(
+            &self,
+            _: Option<&str>,
+            _: i64,
+            _: i64,
+        ) -> anyhow::Result<Vec<Product>> {
+            unreachable!("not used by product-history tests")
+        }
+
+        async fn count_products(&self, _: Option<&str>) -> anyhow::Result<i64> {
+            unreachable!("not used by product-history tests")
+        }
+
+        async fn product_history(
+            &self,
+            _: uuid::Uuid,
+            limit: i64,
+        ) -> anyhow::Result<Option<Vec<ProductChange>>> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.last_limit.store(limit as usize, Ordering::SeqCst);
+            if self.fail_history {
+                anyhow::bail!("repository failure");
+            }
+            Ok(self.history.clone())
+        }
+
+        async fn list_sources(&self) -> anyhow::Result<Vec<SupplierSource>> {
+            unreachable!("not used by product-history tests")
+        }
+
+        async fn create_source(
+            &self,
+            _: &str,
+            _: &str,
+            _: bool,
+            _: Option<i32>,
+            _: &SourceCredentials,
+        ) -> anyhow::Result<SupplierSource> {
+            unreachable!("not used by product-history tests")
+        }
+
+        async fn update_source(
+            &self,
+            _: uuid::Uuid,
+            _: &str,
+            _: bool,
+            _: Option<i32>,
+            _: &SourceCredentials,
+        ) -> anyhow::Result<Option<SupplierSource>> {
+            unreachable!("not used by product-history tests")
+        }
+
+        async fn delete_source(&self, _: uuid::Uuid) -> anyhow::Result<bool> {
+            unreachable!("not used by product-history tests")
+        }
+
+        async fn list_sync_runs(&self, _: i64) -> anyhow::Result<Vec<SyncRun>> {
+            unreachable!("not used by product-history tests")
+        }
+
+        async fn begin_sync(&self, _: uuid::Uuid) -> anyhow::Result<uuid::Uuid> {
+            unreachable!("not used by product-history tests")
+        }
+
+        async fn save_products(
+            &self,
+            _: uuid::Uuid,
+            _: &[NormalizedProduct],
+        ) -> anyhow::Result<u64> {
+            unreachable!("not used by product-history tests")
+        }
+
+        async fn finish_sync(&self, _: uuid::Uuid, _: i32) -> anyhow::Result<()> {
+            unreachable!("not used by product-history tests")
+        }
+
+        async fn fail_sync(&self, _: uuid::Uuid, _: &str) -> anyhow::Result<()> {
+            unreachable!("not used by product-history tests")
+        }
+    }
+
+    fn service(repository: Arc<FakeCatalogRepository>) -> CatalogService {
+        CatalogService::new(repository, Vec::new())
+    }
+
+    #[tokio::test]
+    async fn product_history_rejects_limits_outside_one_to_one_hundred() {
+        let repository = Arc::new(FakeCatalogRepository::with_history(Some(Vec::new())));
+        let service = service(repository.clone());
+
+        assert!(matches!(
+            service.product_history(uuid::Uuid::new_v4(), 0).await,
+            Err(CatalogError::InvalidInput)
+        ));
+        assert!(matches!(
+            service.product_history(uuid::Uuid::new_v4(), 101).await,
+            Err(CatalogError::InvalidInput)
+        ));
+        assert_eq!(repository.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn product_history_returns_observations_and_bounds_the_repository_query() {
+        let observation = ProductChange {
+            id: uuid::Uuid::new_v4(),
+            product_id: uuid::Uuid::new_v4(),
+            is_initial: true,
+            previous_price_minor: None,
+            price_minor: 1250,
+            previous_currency: None,
+            currency: "USD".to_owned(),
+            previous_stock: None,
+            stock: Some(5),
+            changed_at: OffsetDateTime::now_utc(),
+        };
+        let expected = vec![observation];
+        let repository = Arc::new(FakeCatalogRepository::with_history(Some(expected.clone())));
+        let service = service(repository.clone());
+
+        let result = service
+            .product_history(uuid::Uuid::new_v4(), 100)
+            .await
+            .expect("history query succeeds");
+
+        assert_eq!(result.len(), expected.len());
+        assert_eq!(result[0].price_minor, expected[0].price_minor);
+        assert_eq!(repository.last_limit.load(Ordering::SeqCst), 100);
+        assert_eq!(repository.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn product_history_maps_missing_products_to_not_found() {
+        let repository = Arc::new(FakeCatalogRepository::with_history(None));
+        let service = service(repository);
+
+        assert!(matches!(
+            service.product_history(uuid::Uuid::new_v4(), 50).await,
+            Err(CatalogError::NotFound)
+        ));
+    }
+
+    #[tokio::test]
+    async fn product_history_maps_repository_failures_to_internal_errors() {
+        let repository = Arc::new(FakeCatalogRepository {
+            history: None,
+            fail_history: true,
+            calls: AtomicUsize::new(0),
+            last_limit: AtomicUsize::new(0),
+        });
+        let service = service(repository);
+
+        assert!(matches!(
+            service.product_history(uuid::Uuid::new_v4(), 50).await,
+            Err(CatalogError::Internal(_))
+        ));
+    }
 }

@@ -108,6 +108,14 @@ Product prices are represented as integer minor units. A provider with no stock
 field must preserve unknown stock as `null`, not invent a zero value. The
 DummyJSON/FakeStore currency assumption is demo-only USD.
 
+Price and stock observations are appended to `supplier_product_changes` in the
+same transaction as the catalog upsert by a PostgreSQL trigger. New products get
+an initial observation; the migration also adds a baseline for existing
+products, since older changes cannot be reconstructed. The authenticated
+`GET /api/v1/products/{id}/history` query returns the latest observations. See
+[product-intelligence.md](product-intelligence.md) for user-facing behavior and
+limitations.
+
 ## Supplier response limits
 
 Treat supplier responses as untrusted input. Enforce a maximum response-body
@@ -134,6 +142,16 @@ cargo test
 cargo clippy --all-targets --all-features -- -D warnings
 cargo audit --ignore RUSTSEC-2026-0459 --ignore RUSTSEC-2023-0071
 ```
+
+The product-history PostgreSQL integration test uses a transaction and rolls
+back its temporary schema. Run it against a disposable/test database with:
+
+```bash
+TEST_DATABASE_URL=postgres://... cargo test --test product_change_history
+```
+
+Without `TEST_DATABASE_URL`, that database-backed test is skipped; application
+use-case tests remain part of the ordinary `cargo test` run.
 
 The audit exclusions above apply only to `libsqlite3-sys` and `rsa`, which are
 present in SQLx's lockfile through its optional SQLite/MySQL adapters. This
