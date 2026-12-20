@@ -1,9 +1,14 @@
 use std::{sync::Arc, time::Duration};
 
 use crate::domain::catalog::{
-    NormalizedProduct, Product, ProductChange, ProductPage, SupplierSource, SyncRun,
+    NormalizedProduct, Product, ProductAlert, ProductChange, ProductPage, SupplierSource, SyncRun,
+    SyncSummary,
 };
 use time::{Duration as TimeDuration, OffsetDateTime};
+use tokio::task::JoinSet;
+
+const MAX_SYNC_ATTEMPTS: i32 = 3;
+const MAX_PARALLEL_SCHEDULED_SYNCS: usize = 4;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CatalogError {
@@ -43,6 +48,11 @@ pub trait CatalogRepository: Send + Sync {
         product_id: uuid::Uuid,
         limit: i64,
     ) -> anyhow::Result<Option<Vec<ProductChange>>>;
+    async fn product_alerts(
+        &self,
+        price_change_threshold_percent: i32,
+        limit: i64,
+    ) -> anyhow::Result<Vec<ProductAlert>>;
     async fn list_sources(&self) -> anyhow::Result<Vec<SupplierSource>>;
     async fn create_source(
         &self,
@@ -62,13 +72,18 @@ pub trait CatalogRepository: Send + Sync {
     ) -> anyhow::Result<Option<SupplierSource>>;
     async fn delete_source(&self, id: uuid::Uuid) -> anyhow::Result<bool>;
     async fn list_sync_runs(&self, limit: i64) -> anyhow::Result<Vec<SyncRun>>;
-    async fn begin_sync(&self, source_id: uuid::Uuid) -> anyhow::Result<uuid::Uuid>;
-    async fn save_products(
+    async fn latest_sync_runs(&self) -> anyhow::Result<Vec<SyncRun>>;
+    async fn begin_sync(
         &self,
         source_id: uuid::Uuid,
+        attempt_count: i32,
+    ) -> anyhow::Result<uuid::Uuid>;
+    async fn complete_sync(
+        &self,
+        run_id: uuid::Uuid,
+        source_id: uuid::Uuid,
         products: &[NormalizedProduct],
-    ) -> anyhow::Result<u64>;
-    async fn finish_sync(&self, run_id: uuid::Uuid, fetched_count: i32) -> anyhow::Result<()>;
+    ) -> anyhow::Result<SyncSummary>;
     async fn fail_sync(&self, run_id: uuid::Uuid, error_code: &str) -> anyhow::Result<()>;
 }
 
@@ -138,6 +153,19 @@ impl CatalogService {
             .await
             .map_err(internal)?
             .ok_or(CatalogError::NotFound)
+    }
+
+    pub async fn product_alerts(
+        &self,
+        price_change_threshold_percent: u32,
+    ) -> Result<Vec<ProductAlert>, CatalogError> {
+        if !(1..=100).contains(&price_change_threshold_percent) {
+            return Err(CatalogError::InvalidInput);
+        }
+        self.repository
+            .product_alerts(price_change_threshold_percent as i32, 100)
+            .await
+            .map_err(internal)
     }
 
     pub async fn sources(&self) -> Result<Vec<SupplierSource>, CatalogError> {
@@ -240,7 +268,18 @@ impl CatalogService {
         self.repository.list_sync_runs(50).await.map_err(internal)
     }
 
-    pub async fn synchronize_source(&self, provider_key: &str) -> Result<i32, CatalogError> {
+    pub async fn synchronize_source(
+        &self,
+        provider_key: &str,
+    ) -> Result<SyncSummary, CatalogError> {
+        self.synchronize_source_attempt(provider_key, 1).await
+    }
+
+    async fn synchronize_source_attempt(
+        &self,
+        provider_key: &str,
+        attempt_count: i32,
+    ) -> Result<SyncSummary, CatalogError> {
         let source = self
             .repository
             .list_sources()
@@ -256,7 +295,7 @@ impl CatalogService {
             .ok_or(CatalogError::NotFound)?;
         let run_id = self
             .repository
-            .begin_sync(source.id)
+            .begin_sync(source.id, attempt_count)
             .await
             .map_err(|error| {
                 if error.to_string() == "sync_already_running" {
@@ -268,7 +307,7 @@ impl CatalogService {
         let products = match provider.fetch_products().await {
             Ok(products) => products,
             Err(error) => {
-                tracing::warn!(error = ?error, "Demo supplier sync failed");
+                tracing::warn!(error = ?error, source = %source.name, "Supplier sync fetch failed");
                 self.repository
                     .fail_sync(run_id, "provider_unavailable")
                     .await
@@ -276,17 +315,33 @@ impl CatalogService {
                 return Err(CatalogError::ProviderUnavailable);
             }
         };
-        let fetched_count =
-            i32::try_from(products.len()).map_err(|_| CatalogError::InvalidInput)?;
-        self.repository
-            .save_products(source.id, &products)
+        if i32::try_from(products.len()).is_err() {
+            self.repository
+                .fail_sync(run_id, "product_count_overflow")
+                .await
+                .map_err(internal)?;
+            return Err(CatalogError::InvalidInput);
+        }
+        match self
+            .repository
+            .complete_sync(run_id, source.id, &products)
             .await
-            .map_err(internal)?;
-        self.repository
-            .finish_sync(run_id, fetched_count)
-            .await
-            .map_err(internal)?;
-        Ok(fetched_count)
+        {
+            Ok(summary) => Ok(summary),
+            Err(error) => {
+                tracing::error!(
+                    error = ?error,
+                    source = %source.name,
+                    run_id = %run_id,
+                    "Supplier sync could not commit catalog results"
+                );
+                self.repository
+                    .fail_sync(run_id, "catalog_write_failed")
+                    .await
+                    .map_err(internal)?;
+                Err(internal(error))
+            }
+        }
     }
 
     pub fn start_scheduler(self: Arc<Self>) {
@@ -305,7 +360,7 @@ impl CatalogService {
                         continue;
                     }
                 };
-                let runs = match self.sync_runs().await {
+                let runs = match self.repository.latest_sync_runs().await {
                     Ok(runs) => runs,
                     Err(error) => {
                         tracing::error!(
@@ -316,32 +371,97 @@ impl CatalogService {
                     }
                 };
                 let now = OffsetDateTime::now_utc();
-                for source in sources
+                let due_sources: Vec<_> = sources
                     .into_iter()
-                    .filter(|source| source.enabled && source.sync_interval_minutes.is_some())
-                {
-                    let interval = TimeDuration::minutes(i64::from(
-                        source.sync_interval_minutes.unwrap_or_default(),
-                    ));
-                    let latest = runs.iter().find(|run| run.source_id == source.id);
-                    let due = match latest {
-                        Some(run) if run.status == "running" => false,
-                        Some(run) => run.finished_at.unwrap_or(run.started_at) + interval <= now,
-                        None => true,
-                    };
-                    if due {
-                        match self.synchronize_source(&source.provider).await {
-                            Ok(count) => {
-                                tracing::info!(source = %source.name, count, "Scheduled supplier synchronization completed")
+                    .filter(|source| source.enabled)
+                    .filter_map(|source| {
+                        let interval = source
+                            .sync_interval_minutes
+                            .map(|minutes| TimeDuration::minutes(i64::from(minutes)));
+                        let latest = runs.iter().find(|run| run.source_id == source.id);
+                        next_scheduled_attempt(latest, now, interval)
+                            .map(|attempt| (source, attempt))
+                    })
+                    .collect();
+                let mut pending = due_sources.into_iter();
+                loop {
+                    let mut tasks = JoinSet::new();
+                    for _ in 0..MAX_PARALLEL_SCHEDULED_SYNCS {
+                        let Some((source, attempt_count)) = pending.next() else {
+                            break;
+                        };
+                        let service = Arc::clone(&self);
+                        tasks.spawn(async move {
+                            let result = service
+                                .synchronize_source_attempt(&source.provider, attempt_count)
+                                .await;
+                            (source.name, result)
+                        });
+                    }
+                    if tasks.is_empty() {
+                        break;
+                    }
+                    while let Some(result) = tasks.join_next().await {
+                        match result {
+                            Ok((source, Ok(summary))) => {
+                                tracing::info!(
+                                    source = %source,
+                                    fetched = summary.fetched_count,
+                                    created = summary.created_count,
+                                    updated = summary.updated_count,
+                                    unchanged = summary.unchanged_count,
+                                    "Scheduled supplier synchronization completed"
+                                )
+                            }
+                            Ok((source, Err(error))) => {
+                                tracing::warn!(source = %source, ?error, "Scheduled supplier synchronization failed")
                             }
                             Err(error) => {
-                                tracing::warn!(source = %source.name, ?error, "Scheduled supplier synchronization failed")
+                                tracing::error!(?error, "Scheduled supplier task panicked")
                             }
                         }
                     }
                 }
             }
         });
+    }
+}
+
+fn next_scheduled_attempt(
+    latest: Option<&SyncRun>,
+    now: OffsetDateTime,
+    interval: Option<TimeDuration>,
+) -> Option<i32> {
+    let Some(run) = latest else {
+        return interval.map(|_| 1);
+    };
+    if run.status == "running" {
+        let lease_expires_at = run.lease_expires_at.unwrap_or(run.started_at);
+        if lease_expires_at > now {
+            return None;
+        }
+        let (attempt_count, wait) = if run.attempt_count < MAX_SYNC_ATTEMPTS {
+            (run.attempt_count + 1, retry_delay(run.attempt_count))
+        } else {
+            (1, interval?)
+        };
+        return (lease_expires_at + wait <= now).then_some(attempt_count);
+    }
+    let finished_at = run.finished_at.unwrap_or(run.started_at);
+    if run.status == "failed" && run.attempt_count < MAX_SYNC_ATTEMPTS {
+        return (finished_at + retry_delay(run.attempt_count) <= now)
+            .then_some(run.attempt_count + 1);
+    }
+    interval
+        .filter(|interval| finished_at + *interval <= now)
+        .map(|_| 1)
+}
+
+fn retry_delay(attempt_count: i32) -> TimeDuration {
+    match attempt_count {
+        1 => TimeDuration::minutes(1),
+        2 => TimeDuration::minutes(5),
+        _ => TimeDuration::minutes(5),
     }
 }
 
@@ -355,15 +475,24 @@ fn internal(error: anyhow::Error) -> CatalogError {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
 
     use super::*;
 
     struct FakeCatalogRepository {
         history: Option<Vec<ProductChange>>,
         fail_history: bool,
+        fail_complete: bool,
+        sources: Vec<SupplierSource>,
         calls: AtomicUsize,
         last_limit: AtomicUsize,
+        last_threshold: AtomicUsize,
+        last_attempt: AtomicUsize,
+        failures: Mutex<Vec<String>>,
+        summary: SyncSummary,
     }
 
     impl FakeCatalogRepository {
@@ -371,9 +500,25 @@ mod tests {
             Self {
                 history,
                 fail_history: false,
+                fail_complete: false,
+                sources: Vec::new(),
                 calls: AtomicUsize::new(0),
                 last_limit: AtomicUsize::new(0),
+                last_threshold: AtomicUsize::new(0),
+                last_attempt: AtomicUsize::new(0),
+                failures: Mutex::new(Vec::new()),
+                summary: SyncSummary {
+                    fetched_count: 3,
+                    created_count: 1,
+                    updated_count: 1,
+                    unchanged_count: 1,
+                },
             }
+        }
+
+        fn with_source(mut self, source: SupplierSource) -> Self {
+            self.sources.push(source);
+            self
         }
     }
 
@@ -406,7 +551,7 @@ mod tests {
         }
 
         async fn list_sources(&self) -> anyhow::Result<Vec<SupplierSource>> {
-            unreachable!("not used by product-history tests")
+            Ok(self.sources.clone())
         }
 
         async fn create_source(
@@ -418,6 +563,17 @@ mod tests {
             _: &SourceCredentials,
         ) -> anyhow::Result<SupplierSource> {
             unreachable!("not used by product-history tests")
+        }
+
+        async fn product_alerts(
+            &self,
+            price_change_threshold_percent: i32,
+            limit: i64,
+        ) -> anyhow::Result<Vec<ProductAlert>> {
+            self.last_threshold
+                .store(price_change_threshold_percent as usize, Ordering::SeqCst);
+            self.last_limit.store(limit as usize, Ordering::SeqCst);
+            Ok(Vec::new())
         }
 
         async fn update_source(
@@ -439,29 +595,109 @@ mod tests {
             unreachable!("not used by product-history tests")
         }
 
-        async fn begin_sync(&self, _: uuid::Uuid) -> anyhow::Result<uuid::Uuid> {
+        async fn latest_sync_runs(&self) -> anyhow::Result<Vec<SyncRun>> {
             unreachable!("not used by product-history tests")
         }
 
-        async fn save_products(
+        async fn begin_sync(
             &self,
             _: uuid::Uuid,
+            attempt_count: i32,
+        ) -> anyhow::Result<uuid::Uuid> {
+            self.last_attempt
+                .store(attempt_count as usize, Ordering::SeqCst);
+            Ok(uuid::Uuid::new_v4())
+        }
+
+        async fn complete_sync(
+            &self,
+            _: uuid::Uuid,
+            _: uuid::Uuid,
             _: &[NormalizedProduct],
-        ) -> anyhow::Result<u64> {
-            unreachable!("not used by product-history tests")
+        ) -> anyhow::Result<SyncSummary> {
+            if self.fail_complete {
+                anyhow::bail!("catalog_write_failed");
+            }
+            Ok(self.summary)
         }
 
-        async fn finish_sync(&self, _: uuid::Uuid, _: i32) -> anyhow::Result<()> {
-            unreachable!("not used by product-history tests")
+        async fn fail_sync(&self, _: uuid::Uuid, error_code: &str) -> anyhow::Result<()> {
+            self.failures
+                .lock()
+                .expect("failure list lock")
+                .push(error_code.to_owned());
+            Ok(())
+        }
+    }
+
+    struct FakeProvider {
+        fails: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl ProductProvider for FakeProvider {
+        fn provider_key(&self) -> &'static str {
+            "fake"
         }
 
-        async fn fail_sync(&self, _: uuid::Uuid, _: &str) -> anyhow::Result<()> {
-            unreachable!("not used by product-history tests")
+        async fn fetch_products(&self) -> anyhow::Result<Vec<NormalizedProduct>> {
+            if self.fails {
+                anyhow::bail!("provider timeout");
+            }
+            Ok(Vec::new())
         }
     }
 
     fn service(repository: Arc<FakeCatalogRepository>) -> CatalogService {
         CatalogService::new(repository, Vec::new())
+    }
+
+    fn sync_run(
+        status: &str,
+        attempt_count: i32,
+        started_at: OffsetDateTime,
+        finished_at: Option<OffsetDateTime>,
+        lease_expires_at: Option<OffsetDateTime>,
+    ) -> SyncRun {
+        SyncRun {
+            id: uuid::Uuid::new_v4(),
+            source_id: uuid::Uuid::new_v4(),
+            status: status.to_owned(),
+            started_at,
+            finished_at,
+            fetched_count: 0,
+            attempt_count,
+            lease_expires_at,
+            created_count: None,
+            updated_count: None,
+            unchanged_count: None,
+            error_code: None,
+        }
+    }
+
+    fn sync_source() -> SupplierSource {
+        SupplierSource {
+            id: uuid::Uuid::new_v4(),
+            name: "Test supplier".to_owned(),
+            provider: "fake".to_owned(),
+            enabled: true,
+            sync_interval_minutes: Some(60),
+            credential_username: None,
+            has_token: false,
+            last_synced_at: None,
+        }
+    }
+
+    fn sync_service(
+        repository: Arc<FakeCatalogRepository>,
+        provider_fails: bool,
+    ) -> CatalogService {
+        CatalogService::new(
+            repository,
+            vec![Arc::new(FakeProvider {
+                fails: provider_fails,
+            })],
+        )
     }
 
     #[tokio::test]
@@ -478,6 +714,29 @@ mod tests {
             Err(CatalogError::InvalidInput)
         ));
         assert_eq!(repository.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn product_alerts_validate_and_bound_the_threshold_and_result_count() {
+        let repository = Arc::new(FakeCatalogRepository::with_history(None));
+        let service = service(repository.clone());
+
+        assert!(matches!(
+            service.product_alerts(0).await,
+            Err(CatalogError::InvalidInput)
+        ));
+        assert!(matches!(
+            service.product_alerts(101).await,
+            Err(CatalogError::InvalidInput)
+        ));
+        assert_eq!(repository.calls.load(Ordering::SeqCst), 0);
+
+        service
+            .product_alerts(10)
+            .await
+            .expect("valid alert query succeeds");
+        assert_eq!(repository.last_threshold.load(Ordering::SeqCst), 10);
+        assert_eq!(repository.last_limit.load(Ordering::SeqCst), 100);
     }
 
     #[tokio::test]
@@ -522,17 +781,159 @@ mod tests {
 
     #[tokio::test]
     async fn product_history_maps_repository_failures_to_internal_errors() {
-        let repository = Arc::new(FakeCatalogRepository {
-            history: None,
-            fail_history: true,
-            calls: AtomicUsize::new(0),
-            last_limit: AtomicUsize::new(0),
-        });
+        let mut fake = FakeCatalogRepository::with_history(None);
+        fake.fail_history = true;
+        let repository = Arc::new(fake);
         let service = service(repository);
 
         assert!(matches!(
             service.product_history(uuid::Uuid::new_v4(), 50).await,
             Err(CatalogError::Internal(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn sync_fetch_failures_are_recorded_and_return_provider_unavailable() {
+        let repository =
+            Arc::new(FakeCatalogRepository::with_history(None).with_source(sync_source()));
+        let service = sync_service(repository.clone(), true);
+
+        assert!(matches!(
+            service.synchronize_source("fake").await,
+            Err(CatalogError::ProviderUnavailable)
+        ));
+        assert_eq!(
+            *repository.failures.lock().expect("failure list lock"),
+            vec!["provider_unavailable"]
+        );
+    }
+
+    #[tokio::test]
+    async fn sync_commit_failures_are_recorded_instead_of_leaving_a_running_run() {
+        let repository = Arc::new(FakeCatalogRepository {
+            fail_complete: true,
+            ..FakeCatalogRepository::with_history(None).with_source(sync_source())
+        });
+        let service = sync_service(repository.clone(), false);
+
+        assert!(matches!(
+            service.synchronize_source("fake").await,
+            Err(CatalogError::Internal(_))
+        ));
+        assert_eq!(
+            *repository.failures.lock().expect("failure list lock"),
+            vec!["catalog_write_failed"]
+        );
+    }
+
+    #[tokio::test]
+    async fn successful_sync_returns_product_change_counts() {
+        let repository =
+            Arc::new(FakeCatalogRepository::with_history(None).with_source(sync_source()));
+        let service = sync_service(repository.clone(), false);
+
+        let summary = service
+            .synchronize_source("fake")
+            .await
+            .expect("sync succeeds");
+
+        assert_eq!(
+            summary,
+            SyncSummary {
+                fetched_count: 3,
+                created_count: 1,
+                updated_count: 1,
+                unchanged_count: 1,
+            }
+        );
+        assert!(
+            repository
+                .failures
+                .lock()
+                .expect("failure list lock")
+                .is_empty()
+        );
+        assert_eq!(repository.last_attempt.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn retries_failed_syncs_with_bounded_progressive_delays() {
+        let now = OffsetDateTime::UNIX_EPOCH + TimeDuration::hours(1);
+        let failed_first_attempt = sync_run(
+            "failed",
+            1,
+            now - TimeDuration::seconds(30),
+            Some(now - TimeDuration::seconds(30)),
+            None,
+        );
+        assert_eq!(
+            next_scheduled_attempt(Some(&failed_first_attempt), now, None),
+            None
+        );
+        assert_eq!(
+            next_scheduled_attempt(
+                Some(&failed_first_attempt),
+                now + TimeDuration::seconds(30),
+                None
+            ),
+            Some(2)
+        );
+
+        let failed_second_attempt = sync_run(
+            "failed",
+            2,
+            now - TimeDuration::minutes(5),
+            Some(now - TimeDuration::minutes(5)),
+            None,
+        );
+        assert_eq!(
+            next_scheduled_attempt(Some(&failed_second_attempt), now, None),
+            Some(3)
+        );
+
+        let failed_final_attempt = sync_run(
+            "failed",
+            3,
+            now - TimeDuration::hours(1),
+            Some(now - TimeDuration::hours(1)),
+            None,
+        );
+        assert_eq!(
+            next_scheduled_attempt(Some(&failed_final_attempt), now, None),
+            None
+        );
+        assert_eq!(
+            next_scheduled_attempt(
+                Some(&failed_final_attempt),
+                now,
+                Some(TimeDuration::minutes(60))
+            ),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn expired_sync_leases_are_retried_but_live_leases_are_not() {
+        let now = OffsetDateTime::UNIX_EPOCH + TimeDuration::hours(2);
+        let live_run = sync_run(
+            "running",
+            1,
+            now,
+            None,
+            Some(now + TimeDuration::minutes(5)),
+        );
+        assert_eq!(next_scheduled_attempt(Some(&live_run), now, None), None);
+
+        let expired_run = sync_run(
+            "running",
+            1,
+            now - TimeDuration::minutes(6),
+            None,
+            Some(now - TimeDuration::minutes(1)),
+        );
+        assert_eq!(
+            next_scheduled_attempt(Some(&expired_run), now, None),
+            Some(2)
+        );
     }
 }

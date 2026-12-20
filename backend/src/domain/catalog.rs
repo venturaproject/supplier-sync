@@ -43,7 +43,21 @@ pub struct SyncRun {
     #[serde(with = "time::serde::rfc3339::option")]
     pub finished_at: Option<OffsetDateTime>,
     pub fetched_count: i32,
+    pub attempt_count: i32,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub lease_expires_at: Option<OffsetDateTime>,
+    pub created_count: Option<i32>,
+    pub updated_count: Option<i32>,
+    pub unchanged_count: Option<i32>,
     pub error_code: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub struct SyncSummary {
+    pub fetched_count: i32,
+    pub created_count: i32,
+    pub updated_count: i32,
+    pub unchanged_count: i32,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -59,6 +73,34 @@ pub struct ProductChange {
     pub id: Uuid,
     pub product_id: Uuid,
     pub is_initial: bool,
+    pub previous_price_minor: Option<i64>,
+    pub price_minor: i64,
+    pub previous_currency: Option<String>,
+    pub currency: String,
+    pub previous_stock: Option<i32>,
+    pub stock: Option<i32>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub changed_at: OffsetDateTime,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProductAlertKind {
+    PriceIncrease,
+    PriceDecrease,
+    OutOfStock,
+    BackInStock,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ProductAlert {
+    pub change_id: Uuid,
+    pub product_id: Uuid,
+    pub source_id: Uuid,
+    pub source_name: String,
+    pub external_id: String,
+    pub product_title: String,
+    pub kind: ProductAlertKind,
     pub previous_price_minor: Option<i64>,
     pub price_minor: i64,
     pub previous_currency: Option<String>,

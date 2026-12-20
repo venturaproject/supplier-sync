@@ -52,6 +52,23 @@ export type ProductChange = {
   changed_at: string;
 };
 
+export type ProductAlert = {
+  change_id: string;
+  product_id: string;
+  source_id: string;
+  source_name: string;
+  external_id: string;
+  product_title: string;
+  kind: "price_increase" | "price_decrease" | "out_of_stock" | "back_in_stock";
+  previous_price_minor: number | null;
+  price_minor: number;
+  previous_currency: string | null;
+  currency: string;
+  previous_stock: number | null;
+  stock: number | null;
+  changed_at: string;
+};
+
 export type SyncRun = {
   id: string;
   source_id: string;
@@ -59,6 +76,11 @@ export type SyncRun = {
   started_at: string;
   finished_at: string | null;
   fetched_count: number;
+  attempt_count: number;
+  lease_expires_at: string | null;
+  created_count: number | null;
+  updated_count: number | null;
+  unchanged_count: number | null;
   error_code: string | null;
 };
 

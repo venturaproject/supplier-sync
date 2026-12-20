@@ -1,5 +1,5 @@
 import { requestJson } from "../lib/http";
-import type { ProductChange, ProductPage, SupplierProvider, SupplierSource, SyncRun } from "../domain/models";
+import type { ProductAlert, ProductChange, ProductPage, SupplierProvider, SupplierSource, SyncRun } from "../domain/models";
 
 export const catalogApi = {
   listSources: () => requestJson<SupplierSource[]>("/api/v1/sources"),
@@ -17,7 +17,12 @@ export const catalogApi = {
     { method: source.id ? "PATCH" : "POST", body: JSON.stringify(source) },
   ),
   deleteSource: (id: string) => requestJson<void>(`/api/v1/sources/${encodeURIComponent(id)}`, { method: "DELETE" }),
-  synchronize: (provider: SupplierProvider) => requestJson<{ synced: number }>(
+  synchronize: (provider: SupplierProvider) => requestJson<{
+    synced: number;
+    created: number;
+    updated: number;
+    unchanged: number;
+  }>(
     `/api/v1/sources/${encodeURIComponent(provider)}/sync`,
     { method: "POST" },
   ),
@@ -26,6 +31,9 @@ export const catalogApi = {
   ),
   productHistory: (id: string) => requestJson<ProductChange[]>(
     `/api/v1/products/${encodeURIComponent(id)}/history`,
+  ),
+  productAlerts: (priceChangeThresholdPercent: number) => requestJson<ProductAlert[]>(
+    `/api/v1/product-alerts?price_change_threshold_percent=${priceChangeThresholdPercent}`,
   ),
   listRuns: () => requestJson<SyncRun[]>("/api/v1/sync-runs"),
 };

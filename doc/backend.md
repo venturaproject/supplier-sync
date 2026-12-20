@@ -90,6 +90,8 @@ The canonical routes are declared in `backend/src/infrastructure/http.rs`:
 - `/api/v1/admin/*` — users, roles, permissions, assignments, and activity.
 - `/api/v1/sources*`, `/api/v1/sync-runs`, `/api/v1/products` — supplier source
   configuration, synchronization history, and paginated catalog reads.
+- `/api/v1/product-alerts` — recent price/stock alert projection, protected by
+  `catalog:read`.
 - `/api/v1/sources/{provider}/sync` — trigger a built-in supplier synchronization.
 - `/api/v1/health` — API health endpoint.
 
@@ -103,6 +105,28 @@ startup; the initial administrator is ensured from environment configuration.
 The server composition root wires the services and starts the catalog's
 scheduled synchronization loop. Database backups are handled by the separate
 Compose backup service and should be tested with restore procedures.
+
+## Synchronization reliability
+
+Each running synchronization has a five-minute database lease. The partial
+unique index still prevents overlapping runs for one source; after a lease
+expires, the scheduler marks the orphaned run failed before considering a
+replacement. Product upserts and the successful run state/counts commit in one
+transaction, so a failed catalog write cannot leave a successful run or partial
+catalog updates. Fetch and persistence failures are recorded as failed runs;
+if the process or database is unavailable before that update, lease expiry
+provides recovery.
+
+Scheduled failures retry at most three total attempts, with one- and five-minute
+backoffs. After the third failure, the normal source schedule applies. A
+manual-only source still receives those bounded retries. The scheduler processes
+at most four due sources concurrently; per-source exclusion remains enforced by
+PostgreSQL, including across server processes.
+
+Successful runs report the raw fetched count and counts of distinct supplier
+product identities created, updated, or unchanged. The history page derives
+duration from the run start and finish timestamps. Existing runs keep null
+change counts because those values were not recorded before this migration.
 
 Product prices are represented as integer minor units. A provider with no stock
 field must preserve unknown stock as `null`, not invent a zero value. The
@@ -144,7 +168,8 @@ cargo audit --ignore RUSTSEC-2026-0459 --ignore RUSTSEC-2023-0071
 ```
 
 The product-history PostgreSQL integration test uses a transaction and rolls
-back its temporary schema. Run it against a disposable/test database with:
+back its temporary schema. It also checks the run-reliability migration's lease
+backfill. Run it against a disposable/test database with:
 
 ```bash
 TEST_DATABASE_URL=postgres://... cargo test --test product_change_history

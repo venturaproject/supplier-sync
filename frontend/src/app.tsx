@@ -62,8 +62,14 @@ export function App() {
         onExecutions={() => navigate("/executions")}
       /></Suspense>;
     }
-    if (["/catalog", "/products", "/executions"].includes(location.pathname)) {
-      const section = location.pathname === "/products" ? "products" : location.pathname === "/executions" ? "executions" : "suppliers";
+    if (["/catalog", "/products", "/executions", "/alerts"].includes(location.pathname)) {
+      const section = location.pathname === "/products"
+        ? "products"
+        : location.pathname === "/executions"
+          ? "executions"
+          : location.pathname === "/alerts"
+            ? "alerts"
+            : "suppliers";
       return <Suspense fallback={<main className="bo-page"><p className="muted">{t("common.checkingSession")}</p></main>}><CatalogDashboard account={account} onLogout={onLogout} section={section} onNavigate={navigate} /></Suspense>;
     }
     return <Navigate to={account.permissions.includes("users:read") ? "/admin/dashboard" : "/catalog"} replace />;

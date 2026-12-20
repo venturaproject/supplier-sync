@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use sqlx::{PgPool, Row};
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -9,7 +11,10 @@ use crate::{
     },
     application::catalog::{CatalogRepository, SourceCredentials},
     domain::api_client::{ApiClient, ApiClientRepository},
-    domain::catalog::{NormalizedProduct, Product, ProductChange, SupplierSource, SyncRun},
+    domain::catalog::{
+        NormalizedProduct, Product, ProductAlert, ProductAlertKind, ProductChange, SupplierSource,
+        SyncRun, SyncSummary,
+    },
 };
 
 #[derive(Clone)]
@@ -608,6 +613,51 @@ impl CatalogRepository for PostgresCatalogRepository {
             .map(Some)
     }
 
+    async fn product_alerts(
+        &self,
+        price_change_threshold_percent: i32,
+        limit: i64,
+    ) -> anyhow::Result<Vec<ProductAlert>> {
+        let rows = sqlx::query(
+            "WITH changes AS (
+                SELECT c.id AS change_id,c.product_id,p.source_id,s.name AS source_name,
+                       p.external_id,p.title AS product_title,c.previous_price_minor,
+                       c.price_minor,c.previous_currency,c.currency,c.previous_stock,
+                       c.stock,c.changed_at
+                FROM supplier_product_changes c
+                JOIN supplier_products p ON p.id=c.product_id
+                JOIN supplier_sources s ON s.id=p.source_id
+                WHERE NOT c.is_initial
+            )
+            SELECT *, 'price_increase' AS kind FROM changes
+            WHERE previous_price_minor > 0
+              AND previous_currency = currency
+              AND price_minor > previous_price_minor
+              AND (price_minor-previous_price_minor)::NUMERIC * 100
+                    >= previous_price_minor::NUMERIC * $1
+            UNION ALL
+            SELECT *, 'price_decrease' AS kind FROM changes
+            WHERE previous_price_minor > 0
+              AND previous_currency = currency
+              AND price_minor < previous_price_minor
+              AND (previous_price_minor-price_minor)::NUMERIC * 100
+                    >= previous_price_minor::NUMERIC * $1
+            UNION ALL
+            SELECT *, 'out_of_stock' AS kind FROM changes
+            WHERE stock = 0 AND previous_stock IS DISTINCT FROM 0
+            UNION ALL
+            SELECT *, 'back_in_stock' AS kind FROM changes
+            WHERE previous_stock = 0 AND stock > 0
+            ORDER BY changed_at DESC, change_id DESC, kind
+            LIMIT $2",
+        )
+        .bind(price_change_threshold_percent)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(product_alert_from_row).collect()
+    }
+
     async fn list_sources(&self) -> anyhow::Result<Vec<SupplierSource>> {
         let rows = sqlx::query(
             "SELECT s.id,s.name,s.provider,s.enabled,s.sync_interval_minutes,s.credential_username,(s.credential_token_ciphertext IS NOT NULL) AS has_token,MAX(r.finished_at) AS last_synced_at FROM supplier_sources s LEFT JOIN supplier_sync_runs r ON r.source_id=s.id AND r.status='succeeded' GROUP BY s.id ORDER BY s.name",
@@ -713,7 +763,7 @@ impl CatalogRepository for PostgresCatalogRepository {
 
     async fn list_sync_runs(&self, limit: i64) -> anyhow::Result<Vec<SyncRun>> {
         let rows = sqlx::query(
-            "SELECT id,source_id,status,started_at,finished_at,fetched_count,error_code FROM supplier_sync_runs ORDER BY started_at DESC LIMIT $1",
+            "SELECT id,source_id,status,started_at,finished_at,fetched_count,attempt_count,lease_expires_at,created_count,updated_count,unchanged_count,error_code FROM supplier_sync_runs ORDER BY started_at DESC,id DESC LIMIT $1",
         )
         .bind(limit)
         .fetch_all(&self.pool)
@@ -721,14 +771,39 @@ impl CatalogRepository for PostgresCatalogRepository {
         rows.iter().map(sync_run_from_row).collect()
     }
 
-    async fn begin_sync(&self, source_id: Uuid) -> anyhow::Result<Uuid> {
+    async fn latest_sync_runs(&self) -> anyhow::Result<Vec<SyncRun>> {
+        let mut transaction = self.pool.begin().await?;
+        sqlx::query(
+            "UPDATE supplier_sync_runs SET status='failed',finished_at=now(),error_code='sync_lease_expired',lease_expires_at=NULL WHERE status='running' AND lease_expires_at<=now()",
+        )
+        .execute(&mut *transaction)
+        .await?;
+        let rows = sqlx::query(
+            "SELECT DISTINCT ON (source_id) id,source_id,status,started_at,finished_at,fetched_count,attempt_count,lease_expires_at,created_count,updated_count,unchanged_count,error_code FROM supplier_sync_runs ORDER BY source_id,started_at DESC,id DESC",
+        )
+        .fetch_all(&mut *transaction)
+        .await?;
+        let runs = rows.iter().map(sync_run_from_row).collect();
+        transaction.commit().await?;
+        runs
+    }
+
+    async fn begin_sync(&self, source_id: Uuid, attempt_count: i32) -> anyhow::Result<Uuid> {
         let id = Uuid::new_v4();
+        let mut transaction = self.pool.begin().await?;
+        sqlx::query(
+            "UPDATE supplier_sync_runs SET status='failed',finished_at=now(),error_code='sync_lease_expired',lease_expires_at=NULL WHERE source_id=$1 AND status='running' AND lease_expires_at<=now()",
+        )
+        .bind(source_id)
+        .execute(&mut *transaction)
+        .await?;
         let run_id = sqlx::query_scalar(
-            "INSERT INTO supplier_sync_runs(id,source_id,status) SELECT $1,s.id,'running' FROM supplier_sources s WHERE s.id=$2 AND s.enabled=TRUE AND NOT EXISTS(SELECT 1 FROM supplier_sync_runs r WHERE r.source_id=s.id AND r.status='running') RETURNING id",
+            "INSERT INTO supplier_sync_runs(id,source_id,status,attempt_count,lease_expires_at) SELECT $1,s.id,'running',$3,now()+INTERVAL '5 minutes' FROM supplier_sources s WHERE s.id=$2 AND s.enabled=TRUE AND NOT EXISTS(SELECT 1 FROM supplier_sync_runs r WHERE r.source_id=s.id AND r.status='running') RETURNING id",
         )
         .bind(id)
         .bind(source_id)
-        .fetch_optional(&self.pool)
+        .bind(attempt_count)
+        .fetch_optional(&mut *transaction)
         .await
         .map_err(|error| {
             if error.as_database_error().is_some_and(|db| db.is_unique_violation()) {
@@ -737,16 +812,68 @@ impl CatalogRepository for PostgresCatalogRepository {
                 error.into()
             }
         })?;
-        run_id.ok_or_else(|| anyhow::anyhow!("sync_already_running"))
+        let run_id = run_id.ok_or_else(|| anyhow::anyhow!("sync_already_running"))?;
+        transaction.commit().await?;
+        Ok(run_id)
     }
 
-    async fn save_products(
+    async fn complete_sync(
         &self,
+        run_id: Uuid,
         source_id: Uuid,
         products: &[NormalizedProduct],
-    ) -> anyhow::Result<u64> {
-        let mut tx = self.pool.begin().await?;
-        for product in products {
+    ) -> anyhow::Result<SyncSummary> {
+        let mut transaction = self.pool.begin().await?;
+        let active_run: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM supplier_sync_runs WHERE id=$1 AND source_id=$2 AND status='running' AND lease_expires_at>now() FOR UPDATE",
+        )
+        .bind(run_id)
+        .bind(source_id)
+        .fetch_optional(&mut *transaction)
+        .await?;
+        if active_run.is_none() {
+            transaction.rollback().await?;
+            anyhow::bail!("sync_lease_lost");
+        }
+
+        let unique_products: BTreeMap<&str, &NormalizedProduct> = products
+            .iter()
+            .map(|product| (product.external_id.as_str(), product))
+            .collect();
+        let external_ids: Vec<String> = unique_products.keys().map(|id| (*id).to_owned()).collect();
+        let existing_rows = if external_ids.is_empty() {
+            Vec::new()
+        } else {
+            sqlx::query(
+                "SELECT id,source_id,external_id,sku,title,description,brand,category,price_minor,currency,stock,updated_at FROM supplier_products WHERE source_id=$1 AND external_id=ANY($2)",
+            )
+            .bind(source_id)
+            .bind(external_ids)
+            .fetch_all(&mut *transaction)
+            .await?
+        };
+        let existing_products: BTreeMap<String, Product> = existing_rows
+            .iter()
+            .map(product_from_row)
+            .collect::<anyhow::Result<Vec<_>>>()?
+            .into_iter()
+            .map(|product| (product.external_id.clone(), product))
+            .collect();
+
+        let mut summary = SyncSummary {
+            fetched_count: i32::try_from(products.len())?,
+            created_count: 0,
+            updated_count: 0,
+            unchanged_count: 0,
+        };
+        for (external_id, product) in &unique_products {
+            match existing_products.get(*external_id) {
+                None => summary.created_count += 1,
+                Some(existing) if product_matches(existing, product) => {
+                    summary.unchanged_count += 1
+                }
+                Some(_) => summary.updated_count += 1,
+            }
             sqlx::query(
                 "INSERT INTO supplier_products(source_id,external_id,sku,title,description,brand,category,price_minor,currency,stock) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(source_id,external_id) DO UPDATE SET sku=EXCLUDED.sku,title=EXCLUDED.title,description=EXCLUDED.description,brand=EXCLUDED.brand,category=EXCLUDED.category,price_minor=EXCLUDED.price_minor,currency=EXCLUDED.currency,stock=EXCLUDED.stock,updated_at=now()",
             )
@@ -760,27 +887,27 @@ impl CatalogRepository for PostgresCatalogRepository {
             .bind(product.price_minor)
             .bind(&product.currency)
             .bind(product.stock)
-            .execute(&mut *tx)
+            .execute(&mut *transaction)
             .await?;
         }
-        tx.commit().await?;
-        Ok(products.len() as u64)
-    }
-
-    async fn finish_sync(&self, run_id: Uuid, fetched_count: i32) -> anyhow::Result<()> {
-        sqlx::query(
-            "UPDATE supplier_sync_runs SET status='succeeded',fetched_count=$2,finished_at=now() WHERE id=$1",
+        let updated = sqlx::query(
+            "UPDATE supplier_sync_runs SET status='succeeded',fetched_count=$2,created_count=$3,updated_count=$4,unchanged_count=$5,finished_at=now(),lease_expires_at=NULL WHERE id=$1 AND status='running'",
         )
         .bind(run_id)
-        .bind(fetched_count)
-        .execute(&self.pool)
+        .bind(summary.fetched_count)
+        .bind(summary.created_count)
+        .bind(summary.updated_count)
+        .bind(summary.unchanged_count)
+        .execute(&mut *transaction)
         .await?;
-        Ok(())
+        anyhow::ensure!(updated.rows_affected() == 1, "sync_lease_lost");
+        transaction.commit().await?;
+        Ok(summary)
     }
 
     async fn fail_sync(&self, run_id: Uuid, error_code: &str) -> anyhow::Result<()> {
         sqlx::query(
-            "UPDATE supplier_sync_runs SET status='failed',error_code=$2,finished_at=now() WHERE id=$1",
+            "UPDATE supplier_sync_runs SET status='failed',error_code=$2,finished_at=now(),lease_expires_at=NULL WHERE id=$1 AND status='running'",
         )
         .bind(run_id)
         .bind(error_code)
@@ -882,6 +1009,43 @@ fn product_change_from_row(row: &sqlx::postgres::PgRow) -> anyhow::Result<Produc
     })
 }
 
+fn product_alert_from_row(row: &sqlx::postgres::PgRow) -> anyhow::Result<ProductAlert> {
+    let kind = match row.try_get::<String, _>("kind")?.as_str() {
+        "price_increase" => ProductAlertKind::PriceIncrease,
+        "price_decrease" => ProductAlertKind::PriceDecrease,
+        "out_of_stock" => ProductAlertKind::OutOfStock,
+        "back_in_stock" => ProductAlertKind::BackInStock,
+        _ => anyhow::bail!("unknown_product_alert_kind"),
+    };
+    Ok(ProductAlert {
+        change_id: row.try_get("change_id")?,
+        product_id: row.try_get("product_id")?,
+        source_id: row.try_get("source_id")?,
+        source_name: row.try_get("source_name")?,
+        external_id: row.try_get("external_id")?,
+        product_title: row.try_get("product_title")?,
+        kind,
+        previous_price_minor: row.try_get("previous_price_minor")?,
+        price_minor: row.try_get("price_minor")?,
+        previous_currency: row.try_get("previous_currency")?,
+        currency: row.try_get("currency")?,
+        previous_stock: row.try_get("previous_stock")?,
+        stock: row.try_get("stock")?,
+        changed_at: row.try_get("changed_at")?,
+    })
+}
+
+fn product_matches(existing: &Product, incoming: &NormalizedProduct) -> bool {
+    existing.sku == incoming.sku
+        && existing.title == incoming.title
+        && existing.description == incoming.description
+        && existing.brand == incoming.brand
+        && existing.category == incoming.category
+        && existing.price_minor == incoming.price_minor
+        && existing.currency == incoming.currency
+        && existing.stock == incoming.stock
+}
+
 fn source_from_row(row: &sqlx::postgres::PgRow) -> anyhow::Result<SupplierSource> {
     Ok(SupplierSource {
         id: row.try_get("id")?,
@@ -903,6 +1067,11 @@ fn sync_run_from_row(row: &sqlx::postgres::PgRow) -> anyhow::Result<SyncRun> {
         started_at: row.try_get("started_at")?,
         finished_at: row.try_get("finished_at")?,
         fetched_count: row.try_get("fetched_count")?,
+        attempt_count: row.try_get("attempt_count")?,
+        lease_expires_at: row.try_get("lease_expires_at")?,
+        created_count: row.try_get("created_count")?,
+        updated_count: row.try_get("updated_count")?,
+        unchanged_count: row.try_get("unchanged_count")?,
         error_code: row.try_get("error_code")?,
     })
 }

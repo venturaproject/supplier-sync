@@ -32,6 +32,11 @@ struct ProductQuery {
     offset: Option<u32>,
 }
 
+#[derive(Deserialize)]
+struct ProductAlertsQuery {
+    price_change_threshold_percent: Option<u32>,
+}
+
 pub fn router(
     catalog: Arc<CatalogService>,
     api_clients: Arc<ApiClientService>,
@@ -86,6 +91,7 @@ pub fn router(
         )
         .route("/api/v1/sync-runs", get(list_sync_runs))
         .route("/api/v1/products", get(list_products))
+        .route("/api/v1/product-alerts", get(product_alerts))
         .route("/api/v1/products/{id}/history", get(product_history))
         .route("/api/v1/sources/{provider}/sync", post(sync_source))
         .with_state(state)
@@ -233,6 +239,21 @@ async fn product_history(
     Ok(Json(history))
 }
 
+async fn product_alerts(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    Query(query): Query<ProductAlertsQuery>,
+) -> Result<impl IntoResponse, ApiError> {
+    require_catalog_read(&state, &headers).await?;
+    Ok(Json(
+        state
+            .catalog
+            .product_alerts(query.price_change_threshold_percent.unwrap_or(5))
+            .await
+            .map_err(ApiError)?,
+    ))
+}
+
 #[derive(Deserialize)]
 struct CreateApiClientInput {
     name: String,
@@ -351,12 +372,20 @@ async fn sync_source(
     Path(provider): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
     require_permission(&state, &headers, "catalog:sync").await?;
-    let synced = state
+    let summary = state
         .catalog
         .synchronize_source(&provider)
         .await
         .map_err(ApiError)?;
-    Ok((StatusCode::OK, Json(json!({"synced": synced}))))
+    Ok((
+        StatusCode::OK,
+        Json(json!({
+            "synced": summary.fetched_count,
+            "created": summary.created_count,
+            "updated": summary.updated_count,
+            "unchanged": summary.unchanged_count,
+        })),
+    ))
 }
 
 struct ApiError(CatalogError);

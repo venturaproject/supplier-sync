@@ -8,7 +8,8 @@ rules, repository/CQRS guidance, SOLID interpretation, and testing checklist.
 Supplier Sync is a React SPA backed by a Rust HTTP service. Nginx is the
 development edge entrypoint; it proxies browser requests to Vite and API
 requests to Axum. PostgreSQL stores users, access control, supplier sources,
-products, product-change history, API clients, and sync history. The Compose
+products, product-change history, API clients, and sync history. The in-app
+product-alert feed is a read projection over product-change history. The Compose
 backup service writes database backups to a host-mounted directory.
 
 ```text
@@ -70,11 +71,13 @@ provider's schema.
 
 1. A user with the required permission requests a provider sync, or the
    application scheduler finds a due enabled source.
-2. The catalog service creates a sync-run record and calls the matching
-   provider port.
+2. PostgreSQL atomically claims the source and grants the run a five-minute
+   lease. Scheduled work is bounded to four concurrent sources.
 3. The provider adapter fetches bounded pages and maps them to normalized
    products.
-4. The repository upserts products and records success or failure.
+4. The repository upserts products, records created/updated/unchanged counts,
+   and marks success in one transaction. Fetch/write failures are recorded and
+   retried with bounded backoff; expired leases recover abandoned runs.
 
 ### Authentication
 

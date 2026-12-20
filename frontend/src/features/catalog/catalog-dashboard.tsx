@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { getCoreRowModel, getPaginationRowModel, getSortedRowModel, useReactTable, type ColumnDef, type PaginationState, type SortingState, type Updater } from "@tanstack/react-table";
-import { Check, CheckCircle2, ChevronDown, ChevronUp, Eye, History, LayoutDashboard, LoaderCircle, LogOut, Moon, Package, Pencil, Play, Plus, RefreshCw, Search, Settings, Store, Sun, Trash2, Users, XCircle } from "lucide-react";
+import { ArrowDownRight, ArrowUpRight, Bell, Check, CheckCircle2, ChevronDown, ChevronUp, Eye, History, LayoutDashboard, LoaderCircle, LogOut, Moon, Package, PackageCheck, PackageX, Pencil, Play, Plus, RefreshCw, Search, Settings, Store, Sun, Trash2, Users, XCircle } from "lucide-react";
 import { Badge } from "../../badge";
 import { DataTable } from "../../data-table";
 import { AccountAvatar } from "../../account-avatar";
@@ -16,7 +16,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "../../components/ui/tooltip";
 import { t } from "../../i18n";
 import { toast } from "sonner";
-import type { Account, Product, ProductChange, SupplierProvider, SyncRun } from "../../domain/models";
+import type { Account, Product, ProductAlert, ProductChange, SupplierProvider, SyncRun } from "../../domain/models";
 import { catalogApi } from "../../services/catalog-api";
 import { authApi } from "../../services/auth-api";
 import { isSupplierProvider, SOURCE_PROVIDER_OPTIONS } from "./source-providers";
@@ -33,7 +33,30 @@ function formatStock(value: number | null): string {
   return value === null ? t("products.unknownStock") : String(value);
 }
 
-export function CatalogDashboard({ account, onLogout, section, onNavigate }: { account: Account; onLogout: () => void; section: "suppliers" | "products" | "executions"; onNavigate: (path: string) => void }) {
+function formatSyncDuration(startedAt: string, finishedAt: string | null): string {
+  if (!finishedAt) return t("sync.durationPending");
+  const totalSeconds = Math.max(
+    0,
+    Math.round((Date.parse(finishedAt) - Date.parse(startedAt)) / 1000),
+  );
+  if (totalSeconds < 60) {
+    return t("sync.durationSeconds", { count: String(totalSeconds) });
+  }
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  if (minutes < 60) {
+    return t("sync.durationMinutes", {
+      minutes: String(minutes),
+      seconds: String(seconds),
+    });
+  }
+  return t("sync.durationHours", {
+    hours: String(Math.floor(minutes / 60)),
+    minutes: String(minutes % 60),
+  });
+}
+
+export function CatalogDashboard({ account, onLogout, section, onNavigate }: { account: Account; onLogout: () => void; section: "suppliers" | "products" | "executions" | "alerts"; onNavigate: (path: string) => void }) {
   const { collapsed, toggle: toggleSidebar } = usePersistentSidebar("supplier-admin-sidebar-collapsed");
   const [search, setSearch] = useState("");
   const [productPagination, setProductPagination] = useState<PaginationState>({ pageIndex: 0, pageSize: 20 });
@@ -50,6 +73,7 @@ export function CatalogDashboard({ account, onLogout, section, onNavigate }: { a
     has_token: boolean;
   } | null>(null);
   const [executionSource, setExecutionSource] = useState("all");
+  const [alertThreshold, setAlertThreshold] = useState(5);
   const [executionSorting, setExecutionSorting] = useState<SortingState>([]);
   const [errorRun, setErrorRun] = useState<SyncRun | null>(null);
   const [syncDialogOpen, setSyncDialogOpen] = useState(false);
@@ -77,7 +101,17 @@ export function CatalogDashboard({ account, onLogout, section, onNavigate }: { a
       : Promise.resolve([] as ProductChange[]),
     enabled: historyProduct !== null,
   });
-  const runs = useQuery({ queryKey: ["sync-runs"], queryFn: catalogApi.listRuns });
+  const runs = useQuery({
+    queryKey: ["sync-runs"],
+    queryFn: catalogApi.listRuns,
+    refetchInterval: section === "executions" ? 15_000 : false,
+  });
+  const productAlerts = useQuery({
+    queryKey: ["product-alerts", alertThreshold],
+    queryFn: () => catalogApi.productAlerts(alertThreshold),
+    enabled: section === "alerts" && account.permissions.includes("catalog:read"),
+    refetchInterval: section === "alerts" ? 30_000 : false,
+  });
   const sync = useMutation({
     mutationFn: (provider: SupplierProvider) => catalogApi.synchronize(provider),
     onSuccess: async () => {
@@ -157,10 +191,28 @@ export function CatalogDashboard({ account, onLogout, section, onNavigate }: { a
           : status === "failed"
             ? "border-destructive/25 bg-destructive/10 text-destructive"
             : "border-sky-500/25 bg-sky-500/10 text-sky-700 dark:text-sky-300";
-        return <Badge variant="outline" className={`gap-1.5 font-medium ${color}`}><Icon className={`size-3.5 ${status === "running" ? "animate-spin" : ""}`} aria-hidden />{t(`sync.${status}` as const)}</Badge>;
+        return <Badge variant="outline" className={`gap-1.5 font-medium ${color}`} title={t("sync.attempt", { attempt: String(row.original.attempt_count), max: "3" })}><Icon className={`size-3.5 ${status === "running" ? "animate-spin" : ""}`} aria-hidden />{t(`sync.${status}` as const)}{row.original.attempt_count > 1 && <span>{row.original.attempt_count}/3</span>}</Badge>;
       },
     },
-    { accessorKey: "fetched_count", header: t("sync.products") },
+    {
+      accessorKey: "fetched_count",
+      header: t("sync.products"),
+      cell: ({ row }) => <span className="grid gap-0.5">
+        <strong>{row.original.fetched_count}</strong>
+        {row.original.created_count !== null && row.original.updated_count !== null && row.original.unchanged_count !== null
+          && <small>{t("sync.resultCounts", {
+            created: String(row.original.created_count),
+            updated: String(row.original.updated_count),
+            unchanged: String(row.original.unchanged_count),
+          })}</small>}
+      </span>,
+    },
+    {
+      id: "duration",
+      accessorFn: (run) => run.finished_at ?? "",
+      header: t("sync.duration"),
+      cell: ({ row }) => formatSyncDuration(row.original.started_at, row.original.finished_at),
+    },
     { accessorKey: "started_at", header: t("sync.started"), cell: ({ row }) => formatDate(row.original.started_at) },
     { accessorKey: "finished_at", header: t("sync.finished"), cell: ({ row }) => formatDate(row.original.finished_at) },
     {
@@ -246,6 +298,7 @@ export function CatalogDashboard({ account, onLogout, section, onNavigate }: { a
             <Link className={`bo-nav-item ${section === "suppliers" ? "is-active" : ""}`} data-tooltip={collapsed ? t("common.suppliers") : undefined} to="/catalog"><Store size={17} /><span>{t("common.suppliers")}</span></Link>
             <Link className={`bo-nav-item ${section === "executions" ? "is-active" : ""}`} data-tooltip={collapsed ? t("sync.nav") : undefined} to="/executions"><RefreshCw size={17} /><span>{t("sync.nav")}</span></Link>
             <Link className={`bo-nav-item ${section === "products" ? "is-active" : ""}`} data-tooltip={collapsed ? t("products.title") : undefined} to="/products"><Package size={17} /><span>{t("products.title")}</span></Link>
+            <Link className={`bo-nav-item ${section === "alerts" ? "is-active" : ""}`} data-tooltip={collapsed ? t("alerts.nav") : undefined} to="/alerts"><Bell size={17} /><span>{t("alerts.nav")}</span></Link>
           </section>
           {account.permissions.includes("users:read") && <><section className="bo-nav-group"><h2>{t("common.security")}</h2><Link className="bo-nav-item" data-tooltip={collapsed ? t("users.nav") : undefined} to="/admin/users"><Users size={17} /><span>{t("users.nav")}</span></Link></section><section className="bo-nav-group"><h2>{t("common.other")}</h2><Link className="bo-nav-item" data-tooltip={collapsed ? t("common.settings") : undefined} to="/admin/settings"><Settings size={17} /><span>{t("common.settings")}</span></Link></section></>}
         </nav>
@@ -254,13 +307,13 @@ export function CatalogDashboard({ account, onLogout, section, onNavigate }: { a
         </details>
       </aside>
       <div className="bo-main">
-        <header className="bo-header"><div className="bo-breadcrumb"><span>Supplier Sync</span><span>/</span><strong>{t(section === "suppliers" ? "common.suppliers" : section === "products" ? "products.title" : "sync.executions")}</strong></div><div className="bo-header-actions">
+        <header className="bo-header"><div className="bo-breadcrumb"><span>Supplier Sync</span><span>/</span><strong>{t(section === "suppliers" ? "common.suppliers" : section === "products" ? "products.title" : section === "alerts" ? "alerts.title" : "sync.executions")}</strong></div><div className="bo-header-actions">
           <button type="button" className="bo-global-search-trigger" onClick={() => section === "products" ? searchInput.current?.focus() : onNavigate("/products")}><Search size={15} /><span>{t("products.search")}</span><kbd>⌘ F</kbd></button>
           <details className="bo-profile-menu bo-theme-menu"><summary className="bo-icon-button" aria-label={t("common.displayMode")} title={t("common.displayMode")}>{activeTheme === "light" ? <Sun size={17} /> : <Moon size={17} />}</summary><div className="bo-profile-popover bo-theme-popover"><strong>{t("common.displayMode")}</strong>{(["light", "dark", "system"] as const).map((value) => <button className="bo-profile-link" type="button" key={value} onClick={(event) => { setTheme(value); event.currentTarget.closest("details")?.removeAttribute("open"); }}>{t(`common.${value}` as const)}{theme === value && <Check size={15} />}</button>)}</div></details>
           <details className="bo-profile-menu"><summary aria-label={t("common.accountMenu")} title={t("common.accountMenu")}><AccountAvatar userId={account.id} displayName={account.display_name} /></summary><div className="bo-profile-popover"><div className="bo-profile-heading"><AccountAvatar userId={account.id} displayName={account.display_name} /><span><strong>{account.display_name}</strong><small>{account.email}</small></span></div><button type="button" className="bo-profile-link" onClick={(event) => { setPasswordOpen((open) => !open); event.currentTarget.closest("details")?.removeAttribute("open"); }}><Settings size={15} />{t("password.change")}</button><button type="button" className="bo-profile-link bo-logout" onClick={async () => { await authApi.signOut(); onLogout(); }}><LogOut size={15} />{t("common.signOut")}</button></div></details>
         </div></header>
         <main className="bo-page">
-          <div className="bo-page-heading"><div><span>{section === "suppliers" ? t("sources.eyebrow") : section === "products" ? t("products.eyebrow") : t("sync.eyebrow")}</span><h1>{t(section === "suppliers" ? "common.suppliers" : section === "products" ? "products.title" : "sync.executions")}</h1><p>{t(section === "suppliers" ? "sources.description" : section === "products" ? "products.description" : "sync.description")}</p></div></div>
+          <div className="bo-page-heading"><div><span>{section === "suppliers" ? t("sources.eyebrow") : section === "products" ? t("products.eyebrow") : section === "alerts" ? t("alerts.eyebrow") : t("sync.eyebrow")}</span><h1>{t(section === "suppliers" ? "common.suppliers" : section === "products" ? "products.title" : section === "alerts" ? "alerts.title" : "sync.executions")}</h1><p>{t(section === "suppliers" ? "sources.description" : section === "products" ? "products.description" : section === "alerts" ? "alerts.description" : "sync.description")}</p></div></div>
           {section === "suppliers" && <>
             <section className="bo-card">
               <header className="bo-card-header"><div><h2>{t("sources.titlePlural")}</h2><p>{t("sources.descriptionPlural")}</p></div><div className="flex items-center gap-2"><span className="bo-count-badge">{t("sources.count", { count: String(sources.data?.length ?? 0) })}</span>{account.permissions.includes("users:write") && <Button type="button" onClick={() => setSourceForm({ name: "", provider: SOURCE_PROVIDER_OPTIONS[0].value, enabled: true, sync_interval_minutes: 60, credential_username: "", credential_token: "", clear_token: false, has_token: false })}><Plus size={15} />{t("sources.add")}</Button>}</div></header>
@@ -359,6 +412,61 @@ export function CatalogDashboard({ account, onLogout, section, onNavigate }: { a
             <header className="bo-card-header bo-list-header !justify-end"><label className="bo-search"><Search size={15} /><input ref={searchInput} value={search} onChange={(event) => { setProductPagination((current) => ({ ...current, pageIndex: 0 })); setSearch(event.target.value); }} placeholder={t("products.search")} /></label></header>
             {products.isError && <p className="bo-form-error p-4" role="alert">{t("products.loadError")}</p>}
             <DataTable table={productsTable} emptyMessage={products.isPending ? t("products.loading") : search ? t("products.noMatch") : t("products.empty")} />
+          </section>}
+          {section === "alerts" && <section className="bo-card">
+            <header className="bo-card-header flex flex-wrap items-center justify-between gap-3">
+              <div><h2 className="text-base font-semibold">{t("alerts.feedTitle")}</h2><p className="text-xs text-muted-foreground">{t("alerts.thresholdHelp")}</p></div>
+              <div className="flex items-center gap-2">
+                <Label htmlFor="alert-price-threshold" className="text-sm">{t("alerts.priceThreshold")}</Label>
+                <Select value={String(alertThreshold)} onValueChange={(value) => setAlertThreshold(Number(value))}>
+                  <SelectTrigger id="alert-price-threshold" className="h-9 w-24 text-sm"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {[5, 10, 20, 50].map((threshold) => <SelectItem key={threshold} value={String(threshold)}>{threshold}%</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </div>
+            </header>
+            {productAlerts.isError && <p className="bo-form-error p-4" role="alert">{t("alerts.loadError")}</p>}
+            {productAlerts.isPending
+              ? <p className="bo-empty">{t("alerts.loading")}</p>
+              : productAlerts.data?.length
+                ? <ul className="grid gap-3 p-4">
+                  {productAlerts.data.map((alert: ProductAlert) => {
+                    const priceChangePercent = alert.previous_price_minor && alert.previous_price_minor > 0
+                      ? Math.abs((alert.price_minor - alert.previous_price_minor) / alert.previous_price_minor * 100)
+                      : null;
+                    const Icon = alert.kind === "price_increase"
+                      ? ArrowUpRight
+                      : alert.kind === "price_decrease"
+                        ? ArrowDownRight
+                        : alert.kind === "out_of_stock"
+                          ? PackageX
+                          : PackageCheck;
+                    const tone = alert.kind === "price_increase" || alert.kind === "out_of_stock"
+                      ? "border-amber-500/25 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                      : "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300";
+                    return <li key={`${alert.change_id}:${alert.kind}`} className="grid gap-3 rounded-lg border border-zinc-200 p-4 dark:border-zinc-700 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
+                      <div className="grid min-w-0 gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Badge variant="outline" className={`gap-1.5 ${tone}`}><Icon className="size-3.5" aria-hidden />{t(`alerts.${alert.kind}` as const)}</Badge>
+                          <span className="text-xs text-muted-foreground">{alert.source_name} · {alert.external_id}</span>
+                        </div>
+                        <strong className="break-words text-sm font-medium">{alert.product_title}</strong>
+                        {(alert.kind === "price_increase" || alert.kind === "price_decrease") && alert.previous_price_minor !== null
+                          ? <span className="text-sm text-muted-foreground">
+                            {formatPrice(alert.previous_price_minor, alert.previous_currency ?? alert.currency)} → {formatPrice(alert.price_minor, alert.currency)}
+                            {priceChangePercent !== null && <span className="ml-1.5">({priceChangePercent.toFixed(1)}%)</span>}
+                          </span>
+                          : <span className="text-sm text-muted-foreground">{t("alerts.stockChange", {
+                            previous: formatStock(alert.previous_stock),
+                            current: formatStock(alert.stock),
+                          })}</span>}
+                      </div>
+                      <time className="text-xs text-muted-foreground">{formatDate(alert.changed_at)}</time>
+                    </li>;
+                  })}
+                </ul>
+                : <div className="bo-empty grid justify-items-center gap-2 py-12"><Bell className="size-8 opacity-40" /><p>{t("alerts.empty")}</p><Link className="text-sm underline underline-offset-4" to="/products">{t("alerts.viewProducts")}</Link></div>}
           </section>}
           {passwordOpen && <PasswordSettings onChanged={onLogout} onClose={() => setPasswordOpen(false)} />}
           {section === "products" && <p className="supplier-footnote">{t("products.footnote")}</p>}
