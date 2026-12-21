@@ -114,10 +114,10 @@ from the reference principles are tracked as incremental work:
 3. `application/auth.rs` contains serialized account/access response models and
    exposes activity as `serde_json::Value`; separate transport DTO conversion
    from use-case/domain results.
-4. Several application ports return `anyhow::Result`, and some use cases
-   identify conflicts/not-found conditions by matching error strings. Replace
-   these with typed repository and application errors as those workflows are
-   touched.
+4. Catalog repository/provider ports now use typed errors, but authentication,
+   API-client, and MCP OAuth ports still expose `anyhow::Result`; some of those
+   workflows also identify expected outcomes from error strings. Migrate those
+   remaining boundaries incrementally to typed repository/application errors.
 5. `PostgresCatalogRepository` is also used as the auth and API-client adapter.
    Introduce narrower adapter types/ports during the persistence split.
 6. Command/query handler types and cohesive query ports are not yet modeled

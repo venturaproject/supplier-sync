@@ -28,6 +28,42 @@ pub enum CatalogError {
     Internal(#[source] anyhow::Error),
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum CatalogRepositoryError {
+    #[error("supplier source already exists")]
+    SourceConflict,
+    #[error("supplier source has synchronization history")]
+    SourceInUse,
+    #[error("credential encryption is not configured")]
+    CredentialEncryptionNotConfigured,
+    #[error("a synchronization is already running for this source")]
+    SyncAlreadyRunning,
+    #[error("synchronization lease was lost")]
+    SyncLeaseLost,
+    #[error("catalog repository operation failed")]
+    Unexpected(#[source] anyhow::Error),
+}
+
+impl From<anyhow::Error> for CatalogRepositoryError {
+    fn from(error: anyhow::Error) -> Self {
+        Self::Unexpected(error)
+    }
+}
+
+pub type CatalogRepositoryResult<T> = Result<T, CatalogRepositoryError>;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ProductProviderError {
+    #[error("supplier provider fetch failed")]
+    FetchFailed(#[source] anyhow::Error),
+}
+
+impl From<anyhow::Error> for ProductProviderError {
+    fn from(error: anyhow::Error) -> Self {
+        Self::FetchFailed(error)
+    }
+}
+
 pub struct SourceCredentials {
     pub username: Option<String>,
     pub token: Option<String>,
@@ -41,19 +77,19 @@ pub trait CatalogRepository: Send + Sync {
         search: Option<&str>,
         limit: i64,
         offset: i64,
-    ) -> anyhow::Result<Vec<Product>>;
-    async fn count_products(&self, search: Option<&str>) -> anyhow::Result<i64>;
+    ) -> CatalogRepositoryResult<Vec<Product>>;
+    async fn count_products(&self, search: Option<&str>) -> CatalogRepositoryResult<i64>;
     async fn product_history(
         &self,
         product_id: uuid::Uuid,
         limit: i64,
-    ) -> anyhow::Result<Option<Vec<ProductChange>>>;
+    ) -> CatalogRepositoryResult<Option<Vec<ProductChange>>>;
     async fn product_alerts(
         &self,
         price_change_threshold_percent: i32,
         limit: i64,
-    ) -> anyhow::Result<Vec<ProductAlert>>;
-    async fn list_sources(&self) -> anyhow::Result<Vec<SupplierSource>>;
+    ) -> CatalogRepositoryResult<Vec<ProductAlert>>;
+    async fn list_sources(&self) -> CatalogRepositoryResult<Vec<SupplierSource>>;
     async fn create_source(
         &self,
         name: &str,
@@ -61,7 +97,7 @@ pub trait CatalogRepository: Send + Sync {
         enabled: bool,
         sync_interval_minutes: Option<i32>,
         credentials: &SourceCredentials,
-    ) -> anyhow::Result<SupplierSource>;
+    ) -> CatalogRepositoryResult<SupplierSource>;
     async fn update_source(
         &self,
         id: uuid::Uuid,
@@ -69,28 +105,28 @@ pub trait CatalogRepository: Send + Sync {
         enabled: bool,
         sync_interval_minutes: Option<i32>,
         credentials: &SourceCredentials,
-    ) -> anyhow::Result<Option<SupplierSource>>;
-    async fn delete_source(&self, id: uuid::Uuid) -> anyhow::Result<bool>;
-    async fn list_sync_runs(&self, limit: i64) -> anyhow::Result<Vec<SyncRun>>;
-    async fn latest_sync_runs(&self) -> anyhow::Result<Vec<SyncRun>>;
+    ) -> CatalogRepositoryResult<Option<SupplierSource>>;
+    async fn delete_source(&self, id: uuid::Uuid) -> CatalogRepositoryResult<bool>;
+    async fn list_sync_runs(&self, limit: i64) -> CatalogRepositoryResult<Vec<SyncRun>>;
+    async fn latest_sync_runs(&self) -> CatalogRepositoryResult<Vec<SyncRun>>;
     async fn begin_sync(
         &self,
         source_id: uuid::Uuid,
         attempt_count: i32,
-    ) -> anyhow::Result<uuid::Uuid>;
+    ) -> CatalogRepositoryResult<uuid::Uuid>;
     async fn complete_sync(
         &self,
         run_id: uuid::Uuid,
         source_id: uuid::Uuid,
         products: &[NormalizedProduct],
-    ) -> anyhow::Result<SyncSummary>;
-    async fn fail_sync(&self, run_id: uuid::Uuid, error_code: &str) -> anyhow::Result<()>;
+    ) -> CatalogRepositoryResult<SyncSummary>;
+    async fn fail_sync(&self, run_id: uuid::Uuid, error_code: &str) -> CatalogRepositoryResult<()>;
 }
 
 #[async_trait::async_trait]
 pub trait ProductProvider: Send + Sync {
     fn provider_key(&self) -> &'static str;
-    async fn fetch_products(&self) -> anyhow::Result<Vec<NormalizedProduct>>;
+    async fn fetch_products(&self) -> Result<Vec<NormalizedProduct>, ProductProviderError>;
 }
 
 pub struct CatalogService {
@@ -126,12 +162,12 @@ impl CatalogService {
             .repository
             .list_products(search, i64::from(limit), i64::from(offset))
             .await
-            .map_err(internal)?;
+            .map_err(repository_error)?;
         let total = self
             .repository
             .count_products(search)
             .await
-            .map_err(internal)?;
+            .map_err(repository_error)?;
         Ok(ProductPage {
             items,
             total,
@@ -151,7 +187,7 @@ impl CatalogService {
         self.repository
             .product_history(product_id, i64::from(limit))
             .await
-            .map_err(internal)?
+            .map_err(repository_error)?
             .ok_or(CatalogError::NotFound)
     }
 
@@ -165,11 +201,14 @@ impl CatalogService {
         self.repository
             .product_alerts(price_change_threshold_percent as i32, 100)
             .await
-            .map_err(internal)
+            .map_err(repository_error)
     }
 
     pub async fn sources(&self) -> Result<Vec<SupplierSource>, CatalogError> {
-        self.repository.list_sources().await.map_err(internal)
+        self.repository
+            .list_sources()
+            .await
+            .map_err(repository_error)
     }
 
     pub async fn create_source(
@@ -202,15 +241,7 @@ impl CatalogService {
         self.repository
             .create_source(name, provider, enabled, sync_interval_minutes, credentials)
             .await
-            .map_err(|error| {
-                if error.to_string() == "source_conflict" {
-                    CatalogError::Conflict
-                } else if error.to_string() == "credential_encryption_not_configured" {
-                    CatalogError::InvalidInput
-                } else {
-                    internal(error)
-                }
-            })
+            .map_err(repository_error)
     }
 
     pub async fn update_source(
@@ -239,13 +270,7 @@ impl CatalogService {
         self.repository
             .update_source(id, name, enabled, sync_interval_minutes, credentials)
             .await
-            .map_err(|error| {
-                if error.to_string() == "credential_encryption_not_configured" {
-                    CatalogError::InvalidInput
-                } else {
-                    internal(error)
-                }
-            })?
+            .map_err(repository_error)?
             .ok_or(CatalogError::NotFound)
     }
 
@@ -253,19 +278,16 @@ impl CatalogService {
         self.repository
             .delete_source(id)
             .await
-            .map_err(|error| {
-                if error.to_string() == "source_in_use" {
-                    CatalogError::Conflict
-                } else {
-                    internal(error)
-                }
-            })?
+            .map_err(repository_error)?
             .then_some(())
             .ok_or(CatalogError::NotFound)
     }
 
     pub async fn sync_runs(&self) -> Result<Vec<SyncRun>, CatalogError> {
-        self.repository.list_sync_runs(50).await.map_err(internal)
+        self.repository
+            .list_sync_runs(50)
+            .await
+            .map_err(repository_error)
     }
 
     pub async fn synchronize_source(
@@ -284,7 +306,7 @@ impl CatalogService {
             .repository
             .list_sources()
             .await
-            .map_err(internal)?
+            .map_err(repository_error)?
             .into_iter()
             .find(|source| source.provider == provider_key && source.enabled)
             .ok_or(CatalogError::NotFound)?;
@@ -297,13 +319,7 @@ impl CatalogService {
             .repository
             .begin_sync(source.id, attempt_count)
             .await
-            .map_err(|error| {
-                if error.to_string() == "sync_already_running" {
-                    CatalogError::Conflict
-                } else {
-                    internal(error)
-                }
-            })?;
+            .map_err(repository_error)?;
         let products = match provider.fetch_products().await {
             Ok(products) => products,
             Err(error) => {
@@ -311,7 +327,7 @@ impl CatalogService {
                 self.repository
                     .fail_sync(run_id, "provider_unavailable")
                     .await
-                    .map_err(internal)?;
+                    .map_err(repository_error)?;
                 return Err(CatalogError::ProviderUnavailable);
             }
         };
@@ -319,7 +335,7 @@ impl CatalogService {
             self.repository
                 .fail_sync(run_id, "product_count_overflow")
                 .await
-                .map_err(internal)?;
+                .map_err(repository_error)?;
             return Err(CatalogError::InvalidInput);
         }
         match self
@@ -338,8 +354,8 @@ impl CatalogService {
                 self.repository
                     .fail_sync(run_id, "catalog_write_failed")
                     .await
-                    .map_err(internal)?;
-                Err(internal(error))
+                    .map_err(repository_error)?;
+                Err(repository_error(error))
             }
         }
     }
@@ -469,8 +485,17 @@ fn valid_sync_interval(interval: Option<i32>) -> bool {
     interval.is_none_or(|minutes| matches!(minutes, 60 | 360 | 720 | 1440))
 }
 
-fn internal(error: anyhow::Error) -> CatalogError {
-    CatalogError::Internal(error)
+fn repository_error(error: CatalogRepositoryError) -> CatalogError {
+    match error {
+        CatalogRepositoryError::SourceConflict
+        | CatalogRepositoryError::SourceInUse
+        | CatalogRepositoryError::SyncAlreadyRunning => CatalogError::Conflict,
+        CatalogRepositoryError::CredentialEncryptionNotConfigured => CatalogError::InvalidInput,
+        CatalogRepositoryError::SyncLeaseLost => {
+            CatalogError::Internal(anyhow::anyhow!(CatalogRepositoryError::SyncLeaseLost))
+        }
+        CatalogRepositoryError::Unexpected(error) => CatalogError::Internal(error),
+    }
 }
 
 #[cfg(test)]
@@ -529,11 +554,11 @@ mod tests {
             _: Option<&str>,
             _: i64,
             _: i64,
-        ) -> anyhow::Result<Vec<Product>> {
+        ) -> CatalogRepositoryResult<Vec<Product>> {
             unreachable!("not used by product-history tests")
         }
 
-        async fn count_products(&self, _: Option<&str>) -> anyhow::Result<i64> {
+        async fn count_products(&self, _: Option<&str>) -> CatalogRepositoryResult<i64> {
             unreachable!("not used by product-history tests")
         }
 
@@ -541,16 +566,18 @@ mod tests {
             &self,
             _: uuid::Uuid,
             limit: i64,
-        ) -> anyhow::Result<Option<Vec<ProductChange>>> {
+        ) -> CatalogRepositoryResult<Option<Vec<ProductChange>>> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             self.last_limit.store(limit as usize, Ordering::SeqCst);
             if self.fail_history {
-                anyhow::bail!("repository failure");
+                return Err(CatalogRepositoryError::Unexpected(anyhow::anyhow!(
+                    "repository failure"
+                )));
             }
             Ok(self.history.clone())
         }
 
-        async fn list_sources(&self) -> anyhow::Result<Vec<SupplierSource>> {
+        async fn list_sources(&self) -> CatalogRepositoryResult<Vec<SupplierSource>> {
             Ok(self.sources.clone())
         }
 
@@ -561,7 +588,7 @@ mod tests {
             _: bool,
             _: Option<i32>,
             _: &SourceCredentials,
-        ) -> anyhow::Result<SupplierSource> {
+        ) -> CatalogRepositoryResult<SupplierSource> {
             unreachable!("not used by product-history tests")
         }
 
@@ -569,7 +596,7 @@ mod tests {
             &self,
             price_change_threshold_percent: i32,
             limit: i64,
-        ) -> anyhow::Result<Vec<ProductAlert>> {
+        ) -> CatalogRepositoryResult<Vec<ProductAlert>> {
             self.last_threshold
                 .store(price_change_threshold_percent as usize, Ordering::SeqCst);
             self.last_limit.store(limit as usize, Ordering::SeqCst);
@@ -583,19 +610,19 @@ mod tests {
             _: bool,
             _: Option<i32>,
             _: &SourceCredentials,
-        ) -> anyhow::Result<Option<SupplierSource>> {
+        ) -> CatalogRepositoryResult<Option<SupplierSource>> {
             unreachable!("not used by product-history tests")
         }
 
-        async fn delete_source(&self, _: uuid::Uuid) -> anyhow::Result<bool> {
+        async fn delete_source(&self, _: uuid::Uuid) -> CatalogRepositoryResult<bool> {
             unreachable!("not used by product-history tests")
         }
 
-        async fn list_sync_runs(&self, _: i64) -> anyhow::Result<Vec<SyncRun>> {
+        async fn list_sync_runs(&self, _: i64) -> CatalogRepositoryResult<Vec<SyncRun>> {
             unreachable!("not used by product-history tests")
         }
 
-        async fn latest_sync_runs(&self) -> anyhow::Result<Vec<SyncRun>> {
+        async fn latest_sync_runs(&self) -> CatalogRepositoryResult<Vec<SyncRun>> {
             unreachable!("not used by product-history tests")
         }
 
@@ -603,7 +630,7 @@ mod tests {
             &self,
             _: uuid::Uuid,
             attempt_count: i32,
-        ) -> anyhow::Result<uuid::Uuid> {
+        ) -> CatalogRepositoryResult<uuid::Uuid> {
             self.last_attempt
                 .store(attempt_count as usize, Ordering::SeqCst);
             Ok(uuid::Uuid::new_v4())
@@ -614,14 +641,16 @@ mod tests {
             _: uuid::Uuid,
             _: uuid::Uuid,
             _: &[NormalizedProduct],
-        ) -> anyhow::Result<SyncSummary> {
+        ) -> CatalogRepositoryResult<SyncSummary> {
             if self.fail_complete {
-                anyhow::bail!("catalog_write_failed");
+                return Err(CatalogRepositoryError::Unexpected(anyhow::anyhow!(
+                    "catalog_write_failed"
+                )));
             }
             Ok(self.summary)
         }
 
-        async fn fail_sync(&self, _: uuid::Uuid, error_code: &str) -> anyhow::Result<()> {
+        async fn fail_sync(&self, _: uuid::Uuid, error_code: &str) -> CatalogRepositoryResult<()> {
             self.failures
                 .lock()
                 .expect("failure list lock")
@@ -640,9 +669,11 @@ mod tests {
             "fake"
         }
 
-        async fn fetch_products(&self) -> anyhow::Result<Vec<NormalizedProduct>> {
+        async fn fetch_products(&self) -> Result<Vec<NormalizedProduct>, ProductProviderError> {
             if self.fails {
-                anyhow::bail!("provider timeout");
+                return Err(ProductProviderError::FetchFailed(anyhow::anyhow!(
+                    "provider timeout"
+                )));
             }
             Ok(Vec::new())
         }
@@ -686,6 +717,36 @@ mod tests {
             has_token: false,
             last_synced_at: None,
         }
+    }
+
+    #[test]
+    fn repository_errors_map_to_stable_catalog_outcomes() {
+        assert!(matches!(
+            repository_error(CatalogRepositoryError::SourceConflict),
+            CatalogError::Conflict
+        ));
+        assert!(matches!(
+            repository_error(CatalogRepositoryError::SourceInUse),
+            CatalogError::Conflict
+        ));
+        assert!(matches!(
+            repository_error(CatalogRepositoryError::SyncAlreadyRunning),
+            CatalogError::Conflict
+        ));
+        assert!(matches!(
+            repository_error(CatalogRepositoryError::CredentialEncryptionNotConfigured),
+            CatalogError::InvalidInput
+        ));
+        assert!(matches!(
+            repository_error(CatalogRepositoryError::SyncLeaseLost),
+            CatalogError::Internal(_)
+        ));
+        assert!(matches!(
+            repository_error(CatalogRepositoryError::Unexpected(anyhow::anyhow!(
+                "database unavailable"
+            ))),
+            CatalogError::Internal(_)
+        ));
     }
 
     fn sync_service(

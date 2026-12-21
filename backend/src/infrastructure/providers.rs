@@ -3,9 +3,15 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 
 use crate::{
-    application::catalog::ProductProvider,
+    application::catalog::{ProductProvider, ProductProviderError},
     domain::catalog::{DummyJsonProductPage, FakeStoreProduct, NormalizedProduct},
 };
+
+impl From<reqwest::Error> for ProductProviderError {
+    fn from(error: reqwest::Error) -> Self {
+        Self::FetchFailed(error.into())
+    }
+}
 
 const DUMMY_JSON_PRODUCTS_URL: &str = "https://dummyjson.com/products";
 const FAKE_STORE_PRODUCTS_URL: &str = "https://fakestoreapi.com/products";
@@ -60,7 +66,7 @@ impl ProductProvider for DummyJson {
         "dummyjson"
     }
 
-    async fn fetch_products(&self) -> anyhow::Result<Vec<NormalizedProduct>> {
+    async fn fetch_products(&self) -> Result<Vec<NormalizedProduct>, ProductProviderError> {
         let mut products = Vec::new();
         let mut skip = 0;
         let mut total = None;
@@ -74,11 +80,11 @@ impl ProductProvider for DummyJson {
                 .error_for_status()?;
             let page: DummyJsonProductPage = parse_bounded_json(response).await?;
             if page.limit == 0 || page.products.len() > PAGE_SIZE as usize {
-                anyhow::bail!("invalid provider page");
+                return Err(anyhow::anyhow!("invalid provider page").into());
             }
             total.get_or_insert(page.total);
             if page.skip != skip {
-                anyhow::bail!("unexpected provider page offset");
+                return Err(anyhow::anyhow!("unexpected provider page offset").into());
             }
             let page_is_empty = page.products.is_empty();
             for product in page.products {
@@ -87,7 +93,7 @@ impl ProductProvider for DummyJson {
                         .map_err(|_| anyhow::anyhow!("invalid provider product"))?,
                 );
                 if products.len() as u32 > MAX_PRODUCTS {
-                    anyhow::bail!("provider product limit exceeded");
+                    return Err(anyhow::anyhow!("provider product limit exceeded").into());
                 }
             }
             skip = skip.saturating_add(page.limit);
@@ -120,7 +126,7 @@ impl ProductProvider for FakeStore {
         "fakestore"
     }
 
-    async fn fetch_products(&self) -> anyhow::Result<Vec<NormalizedProduct>> {
+    async fn fetch_products(&self) -> Result<Vec<NormalizedProduct>, ProductProviderError> {
         let response = self
             .client
             .get(FAKE_STORE_PRODUCTS_URL)
@@ -129,15 +135,16 @@ impl ProductProvider for FakeStore {
             .error_for_status()?;
         let products: Vec<FakeStoreProduct> = parse_bounded_json(response).await?;
         if products.len() > MAX_PRODUCTS as usize {
-            anyhow::bail!("provider product limit exceeded");
+            return Err(anyhow::anyhow!("provider product limit exceeded").into());
         }
-        products
+        let products = products
             .into_iter()
             .map(|product| {
                 NormalizedProduct::try_from(product)
                     .map_err(|_| anyhow::anyhow!("invalid provider product"))
             })
-            .collect()
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        Ok(products)
     }
 }
 

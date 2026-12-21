@@ -4,18 +4,35 @@ use sqlx::{PgPool, Row};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::infrastructure::secrets::CredentialCipher;
+use crate::infrastructure::secrets::{CredentialCipher, CredentialCipherError};
 use crate::{
     application::auth::{
         AccessPermission, AccessRole, Account, AuthRepository, Credentials, session_expiry,
     },
-    application::catalog::{CatalogRepository, SourceCredentials},
+    application::catalog::{
+        CatalogRepository, CatalogRepositoryError, CatalogRepositoryResult, SourceCredentials,
+    },
     domain::api_client::{ApiClient, ApiClientRepository},
     domain::catalog::{
         NormalizedProduct, Product, ProductAlert, ProductAlertKind, ProductChange, SupplierSource,
         SyncRun, SyncSummary,
     },
 };
+
+impl From<sqlx::Error> for CatalogRepositoryError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Unexpected(error.into())
+    }
+}
+
+impl From<CredentialCipherError> for CatalogRepositoryError {
+    fn from(error: CredentialCipherError) -> Self {
+        match error {
+            CredentialCipherError::NotConfigured => Self::CredentialEncryptionNotConfigured,
+            other => Self::Unexpected(anyhow::Error::new(other)),
+        }
+    }
+}
 
 #[derive(Clone)]
 pub struct PostgresCatalogRepository {
@@ -561,7 +578,7 @@ impl CatalogRepository for PostgresCatalogRepository {
         search: Option<&str>,
         limit: i64,
         offset: i64,
-    ) -> anyhow::Result<Vec<Product>> {
+    ) -> CatalogRepositoryResult<Vec<Product>> {
         let pattern =
             search.map(|value| format!("%{}%", value.replace('%', "\\%").replace('_', "\\_")));
         let rows = sqlx::query(
@@ -572,10 +589,13 @@ impl CatalogRepository for PostgresCatalogRepository {
         .bind(offset)
         .fetch_all(&self.pool)
         .await?;
-        rows.iter().map(product_from_row).collect()
+        rows.iter()
+            .map(product_from_row)
+            .collect::<anyhow::Result<Vec<_>>>()
+            .map_err(Into::into)
     }
 
-    async fn count_products(&self, search: Option<&str>) -> anyhow::Result<i64> {
+    async fn count_products(&self, search: Option<&str>) -> CatalogRepositoryResult<i64> {
         let pattern =
             search.map(|value| format!("%{}%", value.replace('%', "\\%").replace('_', "\\_")));
         sqlx::query_scalar(
@@ -591,7 +611,7 @@ impl CatalogRepository for PostgresCatalogRepository {
         &self,
         product_id: Uuid,
         limit: i64,
-    ) -> anyhow::Result<Option<Vec<ProductChange>>> {
+    ) -> CatalogRepositoryResult<Option<Vec<ProductChange>>> {
         let exists: bool =
             sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM supplier_products WHERE id=$1)")
                 .bind(product_id)
@@ -611,13 +631,14 @@ impl CatalogRepository for PostgresCatalogRepository {
             .map(product_change_from_row)
             .collect::<anyhow::Result<Vec<_>>>()
             .map(Some)
+            .map_err(Into::into)
     }
 
     async fn product_alerts(
         &self,
         price_change_threshold_percent: i32,
         limit: i64,
-    ) -> anyhow::Result<Vec<ProductAlert>> {
+    ) -> CatalogRepositoryResult<Vec<ProductAlert>> {
         let rows = sqlx::query(
             "WITH changes AS (
                 SELECT c.id AS change_id,c.product_id,p.source_id,s.name AS source_name,
@@ -655,16 +676,22 @@ impl CatalogRepository for PostgresCatalogRepository {
         .bind(limit)
         .fetch_all(&self.pool)
         .await?;
-        rows.iter().map(product_alert_from_row).collect()
+        rows.iter()
+            .map(product_alert_from_row)
+            .collect::<anyhow::Result<Vec<_>>>()
+            .map_err(Into::into)
     }
 
-    async fn list_sources(&self) -> anyhow::Result<Vec<SupplierSource>> {
+    async fn list_sources(&self) -> CatalogRepositoryResult<Vec<SupplierSource>> {
         let rows = sqlx::query(
             "SELECT s.id,s.name,s.provider,s.enabled,s.sync_interval_minutes,s.credential_username,(s.credential_token_ciphertext IS NOT NULL) AS has_token,MAX(r.finished_at) AS last_synced_at FROM supplier_sources s LEFT JOIN supplier_sync_runs r ON r.source_id=s.id AND r.status='succeeded' GROUP BY s.id ORDER BY s.name",
         )
         .fetch_all(&self.pool)
         .await?;
-        rows.iter().map(source_from_row).collect()
+        rows.iter()
+            .map(source_from_row)
+            .collect::<anyhow::Result<Vec<_>>>()
+            .map_err(Into::into)
     }
 
     async fn create_source(
@@ -674,7 +701,7 @@ impl CatalogRepository for PostgresCatalogRepository {
         enabled: bool,
         sync_interval_minutes: Option<i32>,
         credentials: &SourceCredentials,
-    ) -> anyhow::Result<SupplierSource> {
+    ) -> CatalogRepositoryResult<SupplierSource> {
         let token_ciphertext = credentials
             .token
             .as_deref()
@@ -694,12 +721,12 @@ impl CatalogRepository for PostgresCatalogRepository {
         .await
         .map_err(|error| {
             if error.as_database_error().is_some_and(|db| db.is_unique_violation()) {
-                anyhow::anyhow!("source_conflict")
+                CatalogRepositoryError::SourceConflict
             } else {
                 error.into()
             }
         })?;
-        source_from_row(&row)
+        source_from_row(&row).map_err(Into::into)
     }
 
     async fn update_source(
@@ -709,7 +736,7 @@ impl CatalogRepository for PostgresCatalogRepository {
         enabled: bool,
         sync_interval_minutes: Option<i32>,
         credentials: &SourceCredentials,
-    ) -> anyhow::Result<Option<SupplierSource>> {
+    ) -> CatalogRepositoryResult<Option<SupplierSource>> {
         let token_ciphertext = credentials
             .token
             .as_deref()
@@ -728,10 +755,13 @@ impl CatalogRepository for PostgresCatalogRepository {
         .bind(credentials.clear_token)
         .fetch_optional(&self.pool)
         .await?;
-        row.as_ref().map(source_from_row).transpose()
+        row.as_ref()
+            .map(source_from_row)
+            .transpose()
+            .map_err(Into::into)
     }
 
-    async fn delete_source(&self, id: Uuid) -> anyhow::Result<bool> {
+    async fn delete_source(&self, id: Uuid) -> CatalogRepositoryResult<bool> {
         let mut tx = self.pool.begin().await?;
         let exists: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM supplier_sources WHERE id=$1 FOR UPDATE)",
@@ -751,7 +781,7 @@ impl CatalogRepository for PostgresCatalogRepository {
         .await?;
         if has_history {
             tx.rollback().await?;
-            anyhow::bail!("source_in_use");
+            return Err(CatalogRepositoryError::SourceInUse);
         }
         sqlx::query("DELETE FROM supplier_sources WHERE id=$1")
             .bind(id)
@@ -761,17 +791,20 @@ impl CatalogRepository for PostgresCatalogRepository {
         Ok(true)
     }
 
-    async fn list_sync_runs(&self, limit: i64) -> anyhow::Result<Vec<SyncRun>> {
+    async fn list_sync_runs(&self, limit: i64) -> CatalogRepositoryResult<Vec<SyncRun>> {
         let rows = sqlx::query(
             "SELECT id,source_id,status,started_at,finished_at,fetched_count,attempt_count,lease_expires_at,created_count,updated_count,unchanged_count,error_code FROM supplier_sync_runs ORDER BY started_at DESC,id DESC LIMIT $1",
         )
         .bind(limit)
         .fetch_all(&self.pool)
         .await?;
-        rows.iter().map(sync_run_from_row).collect()
+        rows.iter()
+            .map(sync_run_from_row)
+            .collect::<anyhow::Result<Vec<_>>>()
+            .map_err(Into::into)
     }
 
-    async fn latest_sync_runs(&self) -> anyhow::Result<Vec<SyncRun>> {
+    async fn latest_sync_runs(&self) -> CatalogRepositoryResult<Vec<SyncRun>> {
         let mut transaction = self.pool.begin().await?;
         sqlx::query(
             "UPDATE supplier_sync_runs SET status='failed',finished_at=now(),error_code='sync_lease_expired',lease_expires_at=NULL WHERE status='running' AND lease_expires_at<=now()",
@@ -783,12 +816,20 @@ impl CatalogRepository for PostgresCatalogRepository {
         )
         .fetch_all(&mut *transaction)
         .await?;
-        let runs = rows.iter().map(sync_run_from_row).collect();
+        let runs = rows
+            .iter()
+            .map(sync_run_from_row)
+            .collect::<anyhow::Result<Vec<_>>>()
+            .map_err(CatalogRepositoryError::from)?;
         transaction.commit().await?;
-        runs
+        Ok(runs)
     }
 
-    async fn begin_sync(&self, source_id: Uuid, attempt_count: i32) -> anyhow::Result<Uuid> {
+    async fn begin_sync(
+        &self,
+        source_id: Uuid,
+        attempt_count: i32,
+    ) -> CatalogRepositoryResult<Uuid> {
         let id = Uuid::new_v4();
         let mut transaction = self.pool.begin().await?;
         sqlx::query(
@@ -807,12 +848,12 @@ impl CatalogRepository for PostgresCatalogRepository {
         .await
         .map_err(|error| {
             if error.as_database_error().is_some_and(|db| db.is_unique_violation()) {
-                anyhow::anyhow!("sync_already_running")
+                CatalogRepositoryError::SyncAlreadyRunning
             } else {
                 error.into()
             }
         })?;
-        let run_id = run_id.ok_or_else(|| anyhow::anyhow!("sync_already_running"))?;
+        let run_id = run_id.ok_or(CatalogRepositoryError::SyncAlreadyRunning)?;
         transaction.commit().await?;
         Ok(run_id)
     }
@@ -822,7 +863,7 @@ impl CatalogRepository for PostgresCatalogRepository {
         run_id: Uuid,
         source_id: Uuid,
         products: &[NormalizedProduct],
-    ) -> anyhow::Result<SyncSummary> {
+    ) -> CatalogRepositoryResult<SyncSummary> {
         let mut transaction = self.pool.begin().await?;
         let active_run: Option<Uuid> = sqlx::query_scalar(
             "SELECT id FROM supplier_sync_runs WHERE id=$1 AND source_id=$2 AND status='running' AND lease_expires_at>now() FOR UPDATE",
@@ -833,7 +874,7 @@ impl CatalogRepository for PostgresCatalogRepository {
         .await?;
         if active_run.is_none() {
             transaction.rollback().await?;
-            anyhow::bail!("sync_lease_lost");
+            return Err(CatalogRepositoryError::SyncLeaseLost);
         }
 
         let unique_products: BTreeMap<&str, &NormalizedProduct> = products
@@ -861,7 +902,7 @@ impl CatalogRepository for PostgresCatalogRepository {
             .collect();
 
         let mut summary = SyncSummary {
-            fetched_count: i32::try_from(products.len())?,
+            fetched_count: i32::try_from(products.len()).map_err(anyhow::Error::from)?,
             created_count: 0,
             updated_count: 0,
             unchanged_count: 0,
@@ -900,12 +941,14 @@ impl CatalogRepository for PostgresCatalogRepository {
         .bind(summary.unchanged_count)
         .execute(&mut *transaction)
         .await?;
-        anyhow::ensure!(updated.rows_affected() == 1, "sync_lease_lost");
+        if updated.rows_affected() != 1 {
+            return Err(CatalogRepositoryError::SyncLeaseLost);
+        }
         transaction.commit().await?;
         Ok(summary)
     }
 
-    async fn fail_sync(&self, run_id: Uuid, error_code: &str) -> anyhow::Result<()> {
+    async fn fail_sync(&self, run_id: Uuid, error_code: &str) -> CatalogRepositoryResult<()> {
         sqlx::query(
             "UPDATE supplier_sync_runs SET status='failed',error_code=$2,finished_at=now(),lease_expires_at=NULL WHERE id=$1 AND status='running'",
         )

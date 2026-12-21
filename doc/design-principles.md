@@ -179,8 +179,8 @@ These are migration targets, not approved exceptions:
 | HTTP adapter | Routing, DTOs, auth extraction, and handlers are concentrated in `infrastructure/http.rs` | Route composition plus thin API-area handlers invoking application use cases |
 | Persistence | `PostgresCatalogRepository` handles catalog, auth/RBAC, and API clients in `infrastructure/persistence.rs` | Cohesive SQLx adapters per bounded area, sharing the pool as needed |
 | Application handlers | Services exist, but command/query handler boundaries are not yet consistent | Explicit use-case handlers with focused ports and typed results |
-| Application contracts | Some ports use `anyhow`; some known activity/token shapes used to cross layers as JSON values | Typed expected errors and typed outputs, with DTO conversion at infrastructure |
-| Repository errors | Some conflict/not-found outcomes are detected from strings | Typed repository errors mapped to typed application errors |
+| Application contracts | Catalog repository/provider ports use typed errors; auth, API-client, and MCP OAuth ports still use `anyhow`; known activity/token shapes also cross layers as JSON values | Typed expected errors and typed outputs, with DTO conversion at infrastructure |
+| Repository errors | Catalog outcomes are typed; some auth/API-client/MCP conflict or not-found outcomes are still detected from strings | Typed repository errors mapped to typed application errors |
 | Provider auth | Optional source credentials can be encrypted and stored; public demo providers do not consume them | Connector-specific credential behavior only when a real provider contract needs it |
 
 Refactor incrementally behind existing HTTP contracts. Add tests before moving

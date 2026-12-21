@@ -3,6 +3,18 @@ use ring::{
     rand::{SecureRandom, SystemRandom},
 };
 
+#[derive(Debug, thiserror::Error)]
+pub enum CredentialCipherError {
+    #[error("credential encryption is not configured")]
+    NotConfigured,
+    #[error("credential encryption failed")]
+    EncryptionFailed,
+    #[error("credential ciphertext is invalid")]
+    InvalidCiphertext,
+    #[error("credential decryption failed")]
+    DecryptionFailed,
+}
+
 #[derive(Clone, Default)]
 pub struct CredentialCipher {
     key: Option<[u8; 32]>,
@@ -23,47 +35,51 @@ impl CredentialCipher {
         Ok(Self { key: Some(key) })
     }
 
-    pub fn encrypt(&self, plaintext: &str) -> anyhow::Result<Vec<u8>> {
+    pub fn encrypt(&self, plaintext: &str) -> Result<Vec<u8>, CredentialCipherError> {
         let key = self
             .key
             .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("credential_encryption_not_configured"))?;
+            .ok_or(CredentialCipherError::NotConfigured)?;
         let random = SystemRandom::new();
         let mut nonce_bytes = [0; 12];
         random
             .fill(&mut nonce_bytes)
-            .map_err(|_| anyhow::anyhow!("credential_encryption_failed"))?;
+            .map_err(|_| CredentialCipherError::EncryptionFailed)?;
         let unbound = UnboundKey::new(&AES_256_GCM, key)
-            .map_err(|_| anyhow::anyhow!("credential_encryption_failed"))?;
+            .map_err(|_| CredentialCipherError::EncryptionFailed)?;
         let key = LessSafeKey::new(unbound);
         let nonce = Nonce::assume_unique_for_key(nonce_bytes);
         let mut ciphertext = plaintext.as_bytes().to_vec();
         key.seal_in_place_append_tag(nonce, Aad::empty(), &mut ciphertext)
-            .map_err(|_| anyhow::anyhow!("credential_encryption_failed"))?;
+            .map_err(|_| CredentialCipherError::EncryptionFailed)?;
         let mut result = nonce_bytes.to_vec();
         result.extend(ciphertext);
         Ok(result)
     }
 
     #[allow(dead_code)]
-    pub fn decrypt(&self, ciphertext: &[u8]) -> anyhow::Result<String> {
+    pub fn decrypt(&self, ciphertext: &[u8]) -> Result<String, CredentialCipherError> {
         let key = self
             .key
             .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("credential_encryption_not_configured"))?;
-        anyhow::ensure!(ciphertext.len() >= 12, "invalid_credential_ciphertext");
+            .ok_or(CredentialCipherError::NotConfigured)?;
+        if ciphertext.len() < 12 {
+            return Err(CredentialCipherError::InvalidCiphertext);
+        }
         let unbound = UnboundKey::new(&AES_256_GCM, key)
-            .map_err(|_| anyhow::anyhow!("credential_decryption_failed"))?;
+            .map_err(|_| CredentialCipherError::DecryptionFailed)?;
         let key = LessSafeKey::new(unbound);
         let nonce_bytes: [u8; 12] = ciphertext[..12]
             .try_into()
-            .map_err(|_| anyhow::anyhow!("invalid_credential_ciphertext"))?;
+            .map_err(|_| CredentialCipherError::InvalidCiphertext)?;
         let nonce = Nonce::assume_unique_for_key(nonce_bytes);
         let mut plaintext = ciphertext[12..].to_vec();
         let plaintext = key
             .open_in_place(nonce, Aad::empty(), &mut plaintext)
-            .map_err(|_| anyhow::anyhow!("credential_decryption_failed"))?;
-        Ok(std::str::from_utf8(plaintext)?.to_owned())
+            .map_err(|_| CredentialCipherError::DecryptionFailed)?;
+        Ok(std::str::from_utf8(plaintext)
+            .map_err(|_| CredentialCipherError::InvalidCiphertext)?
+            .to_owned())
     }
 }
 
